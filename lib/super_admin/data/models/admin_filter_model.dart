@@ -1,0 +1,4 @@
+﻿class AdminFilterModel {
+  const AdminFilterModel();
+}
+

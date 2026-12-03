@@ -1,0 +1,10 @@
+{
+  "name": "expense-emulator-bootstrap",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local-only Admin bootstrap for expense integration tests",
+  "main": "server.js",
+  "dependencies": {
+    "firebase-admin": "^13.4.0"
+  }
+}

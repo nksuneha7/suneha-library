@@ -1,0 +1,4 @@
+﻿class DevicesController {
+  const DevicesController();
+}
+

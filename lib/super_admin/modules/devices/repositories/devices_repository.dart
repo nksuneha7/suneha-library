@@ -1,0 +1,4 @@
+﻿class DevicesRepository {
+  const DevicesRepository();
+}
+

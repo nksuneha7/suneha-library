@@ -1,0 +1,845 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isAccountNotBlocked(uid) {
+      return !exists(/databases/$(database)/documents/users/$(uid))
+        || get(/databases/$(database)/documents/users/$(uid)).data.get('status', '') != 'blocked';
+    }
+
+    function isUnblockedOwner(uid) {
+      return isOwner(uid) && isAccountNotBlocked(uid);
+    }
+
+    function isSuperAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/super_admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.role == 'super_admin'
+        && get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.isActive == true;
+    }
+
+    function hasValidSubscriptionExpiryWarningDays() {
+      return !('subscriptionExpiryWarningDays' in request.resource.data)
+        || (request.resource.data.subscriptionExpiryWarningDays is int
+          && request.resource.data.subscriptionExpiryWarningDays >= 1
+          && request.resource.data.subscriptionExpiryWarningDays <= 30);
+    }
+
+    function protectedFieldsUnchanged() {
+      return !request.resource.data.diff(resource.data)
+        .affectedKeys()
+        .hasAny(['ownerUid', 'libraryId', 'createdAt', 'phone', 'phoneNormalized']);
+    }
+
+    function loginPhoneUnchanged() {
+      return !request.resource.data.diff(resource.data)
+        .affectedKeys()
+        .hasAny(['phone', 'phoneNormalized']);
+    }
+
+    function validLegacyLoginIndexWrite(docId) {
+      let uid = request.auth.uid;
+      let ownerPath = /databases/$(database)/documents/users/$(uid);
+      return isUnblockedOwner(uid)
+        && request.resource.data.ownerUid == uid
+        && request.resource.data.uid == uid
+        && existsAfter(ownerPath)
+        && getAfter(ownerPath).data.usernameLower is string
+        && getAfter(ownerPath).data.usernameLower == docId
+        && (!exists(/databases/$(database)/documents/login_index/$(docId))
+          || resource.data.ownerUid == uid);
+    }
+
+    function hasActiveSubscription(uid) {
+      return existsAfter(/databases/$(database)/documents/users/$(uid)/subscription/current)
+        && getAfter(/databases/$(database)/documents/users/$(uid)/subscription/current).data.status in ['active', 'trial']
+        && getAfter(/databases/$(database)/documents/users/$(uid)/subscription/current).data.endDate > request.time;
+    }
+
+    function isSafeOwnerMetadataUpdate() {
+      return request.resource.data.diff(resource.data).changedKeys()
+        .hasOnly(['emailVerified', 'phoneVerified', 'isLibrarySetupComplete', 'updatedAt']);
+    }
+
+    function setupCompletionDoesNotRegress() {
+      return resource.data.get('isLibrarySetupComplete', false) != true
+        || request.resource.data.get('isLibrarySetupComplete', false) == true;
+    }
+
+    function validStudentFeeProof(uid, libraryId, studentId) {
+      let paymentId = request.resource.data.lastFeeTransactionId;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let paymentPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/fee_transactions/$(paymentId);
+      return changed.hasAny(['lastFeeTransactionId'])
+        && paymentId is string
+        && paymentId.size() >= 16
+        && existsAfter(paymentPath)
+        && getAfter(paymentPath).data.ownerUid == uid
+        && getAfter(paymentPath).data.libraryId == libraryId
+        && getAfter(paymentPath).data.studentId == studentId
+        && getAfter(paymentPath).data.createdAt == request.time
+        && getAfter(paymentPath).data.remainingPending
+          == request.resource.data.pendingFee;
+    }
+
+    function validStudentTimedUpdate(uid, libraryId, studentId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let dueReached = resource.data.nextDueDate is timestamp
+        && resource.data.nextDueDate <= request.time;
+      let becomesPending = changed.hasAny(['isPending'])
+        && resource.data.isPending != true
+        && request.resource.data.isPending == true;
+      let advancesDueDate = changed.hasAny(['nextDueDate'])
+        && resource.data.nextDueDate is timestamp
+        && request.resource.data.nextDueDate is timestamp
+        && request.resource.data.nextDueDate > resource.data.nextDueDate;
+      let writesBillingProcess = changed.hasAny([
+        'lastBillingCycleKey',
+        'lastCycleFeeAdded',
+        'lastWalletAdjusted',
+        'lastBillingProcessedAt'
+      ]);
+      let reducesPending = changed.hasAny(['pendingFee'])
+        && resource.data.pendingFee is number
+        && request.resource.data.pendingFee is number
+        && request.resource.data.pendingFee < resource.data.pendingFee;
+      let clearsPending = changed.hasAny(['isPending'])
+        && resource.data.isPending == true
+        && request.resource.data.isPending == false;
+      return (!becomesPending || dueReached)
+        && (!advancesDueDate || dueReached)
+        && (!(reducesPending || clearsPending)
+          || writesBillingProcess
+          || validStudentFeeProof(uid, libraryId, studentId))
+        && (!writesBillingProcess
+          || (dueReached
+            && request.resource.data.lastBillingProcessedAt == request.time))
+        && (!changed.hasAny(['lastBillingProcessedAt'])
+          || request.resource.data.lastBillingProcessedAt == request.time);
+    }
+
+    function validStudentCodeCreate(uid, libraryId, studentId) {
+      let counterPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/counters/student_code;
+      return request.resource.data.studentCode is string
+        && request.resource.data.studentCode.matches('^STD-[0-9]{4,}$')
+        && request.resource.data.studentCodeLower == request.resource.data.studentCode.lower()
+        && request.resource.data.studentCodeNumber is int
+        && request.resource.data.studentCodeNumber > 0
+        && existsAfter(counterPath)
+        && getAfter(counterPath).data.ownerUid == uid
+        && getAfter(counterPath).data.libraryId == libraryId
+        && getAfter(counterPath).data.lastStudentId == studentId
+        && getAfter(counterPath).data.lastNumber == request.resource.data.studentCodeNumber;
+    }
+
+        function hasValidStudentCreationReservation(uid, libraryId, studentId) {
+          let reservationPath =
+            /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/entitlement_internal/student_creation_lock/reservations/$(studentId);
+
+          return exists(reservationPath)
+            && get(reservationPath).data.ownerUid == uid
+            && get(reservationPath).data.libraryId == libraryId
+            && get(reservationPath).data.studentId == studentId
+            && get(reservationPath).data.token is string
+            && get(reservationPath).data.token.size() > 0
+            && get(reservationPath).data.expiresAt is timestamp
+            && get(reservationPath).data.expiresAt > request.time;
+        }
+
+    function validStudentCodeUpdate() {
+      return (!('studentCode' in resource.data)
+          && !('studentCode' in request.resource.data)
+          && !('studentCodeLower' in resource.data)
+          && !('studentCodeLower' in request.resource.data)
+          && !('studentCodeNumber' in resource.data)
+          && !('studentCodeNumber' in request.resource.data))
+        || (request.resource.data.studentCode == resource.data.studentCode
+          && request.resource.data.studentCodeLower == resource.data.studentCodeLower
+          && request.resource.data.studentCodeNumber == resource.data.studentCodeNumber);
+    }
+
+    function preservedArchiveField(archive, field) {
+      return !(field in archive)
+        || (field in request.resource.data
+          && request.resource.data[field] == archive[field]);
+    }
+
+    function validStudentRestore(uid, libraryId, studentId) {
+      let archivePath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/deleted_records/$(studentId);
+      let archive = get(archivePath).data;
+      return exists(archivePath)
+        && archive.module == 'students'
+        && archive.originalId == studentId
+        && archive.ownerUid == uid
+        && archive.libraryId == libraryId
+        && request.resource.data.ownerUid == uid
+        && request.resource.data.libraryId == libraryId
+        && request.resource.data.id == studentId
+        && request.resource.data.isDeleted == false
+        && request.resource.data.studentCode == archive.studentCode
+        && request.resource.data.studentCodeLower == archive.studentCodeLower
+        && request.resource.data.studentCodeNumber == archive.studentCodeNumber
+        && preservedArchiveField(archive, 'createdAt')
+        && preservedArchiveField(archive, 'currentCycleFee')
+        && preservedArchiveField(archive, 'feeAmount')
+        && preservedArchiveField(archive, 'feeMode')
+        && preservedArchiveField(archive, 'pendingFee')
+        && preservedArchiveField(archive, 'pendingAmount')
+        && preservedArchiveField(archive, 'totalPending')
+        && preservedArchiveField(archive, 'advanceBalance')
+        && preservedArchiveField(archive, 'walletBalance')
+        && preservedArchiveField(archive, 'paidFee')
+        && preservedArchiveField(archive, 'totalPaid')
+        && preservedArchiveField(archive, 'initialPaid')
+        && preservedArchiveField(archive, 'nextDueDate')
+        && preservedArchiveField(archive, 'dueDate')
+        && preservedArchiveField(archive, 'dueDateKey')
+        && preservedArchiveField(archive, 'validityDays')
+        && preservedArchiveField(archive, 'lastFeeTransactionId')
+        && preservedArchiveField(archive, 'paymentHistory')
+        && preservedArchiveField(archive, 'receipts');
+    }
+
+    function validStudentCodeCounterCreate(uid, libraryId) {
+      let studentPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/students/$(request.resource.data.lastStudentId);
+      return request.resource.data.keys().hasOnly([
+          'ownerUid', 'libraryId', 'lastNumber', 'lastStudentId', 'updatedAt'
+        ])
+        && request.resource.data.ownerUid == uid
+        && request.resource.data.libraryId == libraryId
+        && request.resource.data.lastNumber is int
+        && request.resource.data.lastNumber > 0
+        && request.resource.data.lastStudentId is string
+        && !exists(studentPath)
+        && existsAfter(studentPath)
+        && getAfter(studentPath).data.studentCodeNumber == request.resource.data.lastNumber
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validStudentCodeCounterUpdate(uid, libraryId) {
+      let studentPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/students/$(request.resource.data.lastStudentId);
+      return request.resource.data.keys().hasOnly([
+          'ownerUid', 'libraryId', 'lastNumber', 'lastStudentId', 'updatedAt'
+        ])
+        && request.resource.data.ownerUid == uid
+        && request.resource.data.libraryId == libraryId
+        && request.resource.data.lastNumber == resource.data.lastNumber + 1
+        && request.resource.data.lastStudentId is string
+        && !exists(studentPath)
+        && existsAfter(studentPath)
+        && getAfter(studentPath).data.studentCodeNumber == request.resource.data.lastNumber
+        && request.resource.data.updatedAt == request.time;
+    }
+    function validReceiptCounterCreate(uid, libraryId) {
+      return request.resource.data.keys().hasOnly([
+          'ownerUid',
+          'libraryId',
+          'lastNumber',
+          'updatedAt'
+        ])
+        && request.resource.data.ownerUid == uid
+        && request.resource.data.libraryId == libraryId
+        && request.resource.data.lastNumber is int
+        && request.resource.data.lastNumber > 0
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validReceiptCounterUpdate(uid, libraryId) {
+      return request.resource.data.keys().hasOnly([
+          'ownerUid',
+          'libraryId',
+          'lastNumber',
+          'updatedAt'
+        ])
+        && request.resource.data.ownerUid == uid
+        && request.resource.data.libraryId == libraryId
+        && request.resource.data.lastNumber == resource.data.lastNumber + 1
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validSeatAssignmentCreate(uid, libraryId, assignmentId) {
+      let data = request.resource.data;
+      let studentPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/students/$(data.studentId);
+      let shiftPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/shifts/$(data.shiftId);
+      let seatPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/seats/$(data.seatId);
+      let schedulePath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/seat_schedules/$(data.seatId);
+      return data.ownerUid == uid
+        && data.libraryId == libraryId
+        && data.assignmentId == assignmentId
+        && assignmentId == data.shiftId + '__' + data.seatId
+        && data.studentId is string
+        && data.studentCode is string
+        && data.studentCode.matches('^STD-[0-9]{4,}$')
+        && data.isActive == true
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && existsAfter(studentPath)
+        && getAfter(studentPath).data.ownerUid == uid
+        && getAfter(studentPath).data.libraryId == libraryId
+        && getAfter(studentPath).data.studentCode == data.studentCode
+        && getAfter(studentPath).data.assignmentId == assignmentId
+        && getAfter(studentPath).data.isSeatAssigned == true
+        && getAfter(studentPath).data.seatDocId == data.seatId
+        && getAfter(studentPath).data.shiftId == data.shiftId
+        && getAfter(studentPath).data.isDeleted != true
+        && exists(shiftPath)
+        && get(shiftPath).data.isActive == true
+        && exists(seatPath)
+        && get(seatPath).data.get('isActive', true) == true
+        && existsAfter(schedulePath)
+        && getAfter(schedulePath).data.activeAssignments[assignmentId].studentId == data.studentId
+        && getAfter(schedulePath).data.activeAssignments[assignmentId].shiftId == data.shiftId
+        && getAfter(schedulePath).data.activeAssignments[assignmentId].startMinutes == data.startMinutes
+        && getAfter(schedulePath).data.activeAssignments[assignmentId].endMinutes == data.endMinutes
+        && getAfter(schedulePath).data.activeAssignments[assignmentId].crossesMidnight == data.crossesMidnight;
+    }
+
+    function validSeatAssignmentUpdate(uid, libraryId, assignmentId) {
+      let changed = request.resource.data.diff(resource.data).changedKeys();
+      let schedulePath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/seat_schedules/$(resource.data.seatId);
+      let studentPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/students/$(resource.data.studentId);
+      let operationPath = /databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/shift_schedule_operations/$(resource.data.shiftId);
+      return (resource.data.isActive == false
+          && validSeatAssignmentCreate(uid, libraryId, assignmentId))
+        || (protectedFieldsUnchanged()
+          && resource.data.isActive == true
+          && request.resource.data.isActive == true
+          && changed.hasOnly([
+            'shiftName', 'shiftStartTime', 'shiftEndTime',
+            'startMinutes', 'endMinutes', 'crossesMidnight', 'updatedAt'
+          ])
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(operationPath)
+          && getAfter(operationPath).data.ownerUid == uid
+          && getAfter(operationPath).data.libraryId == libraryId
+          && getAfter(operationPath).data.operationId
+            == getAfter(schedulePath).data.activeAssignments[assignmentId].pendingOperationId
+          && getAfter(operationPath).data.status == 'processing'
+          && request.resource.data.shiftName == getAfter(operationPath).data.shiftName
+          && request.resource.data.shiftStartTime == getAfter(operationPath).data.startTime
+          && request.resource.data.shiftEndTime == getAfter(operationPath).data.endTime
+          && request.resource.data.startMinutes == getAfter(operationPath).data.startMinutes
+          && request.resource.data.endMinutes == getAfter(operationPath).data.endMinutes
+          && request.resource.data.crossesMidnight == getAfter(operationPath).data.crossesMidnight
+          && getAfter(schedulePath).data.activeAssignments[assignmentId].startMinutes
+            == request.resource.data.startMinutes
+          && getAfter(schedulePath).data.activeAssignments[assignmentId].endMinutes
+            == request.resource.data.endMinutes
+          && getAfter(studentPath).data.assignmentId == assignmentId
+          && getAfter(studentPath).data.shiftName == request.resource.data.shiftName
+          && getAfter(studentPath).data.shiftStartTime == request.resource.data.shiftStartTime
+          && getAfter(studentPath).data.shiftEndTime == request.resource.data.shiftEndTime)
+        || (protectedFieldsUnchanged()
+          && changed.hasOnly(['isActive', 'releasedAt', 'releaseReason', 'updatedAt', 'studentName'])
+          && request.resource.data.updatedAt == request.time
+          && ((resource.data.isActive == true
+                && request.resource.data.isActive == false
+                && request.resource.data.releasedAt == request.time
+                && !(assignmentId in getAfter(schedulePath).data.activeAssignments))
+              || (request.resource.data.isActive == resource.data.isActive
+                && request.resource.data.releasedAt == resource.data.releasedAt)));
+    }
+
+    function validSeatScheduleWrite(uid, libraryId, seatId) {
+      return request.resource.data.keys().hasOnly([
+          'ownerUid', 'libraryId', 'seatId', 'activeAssignments', 'updatedAt'
+        ])
+        && request.resource.data.ownerUid == uid
+        && request.resource.data.libraryId == libraryId
+        && request.resource.data.seatId == seatId
+        && request.resource.data.activeAssignments is map
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function isValidTrustedTimeWrite(uid) {
+      let keys = request.resource.data.keys();
+      return isUnblockedOwner(uid)
+        && keys.hasOnly(['ownerUid', 'serverTime', 'updatedAt'])
+        && request.resource.data.ownerUid == uid
+        && request.resource.data.serverTime == request.time
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validCrashText(data, key, maxLength) {
+      return data[key] is string && data[key].size() <= maxLength;
+    }
+
+    function validCrashReportCreate(reportId) {
+      let data = request.resource.data;
+      return request.auth != null
+        && reportId.matches('^[A-Za-z0-9_-]{16,100}$')
+        && data.keys().hasOnly([
+          'schemaVersion', 'fingerprint', 'ownerUid', 'libraryId',
+          'deviceInstallId', 'deviceManufacturer', 'deviceModel', 'platform',
+          'androidVersion', 'androidSdkInt', 'appVersion', 'buildNumber',
+          'environment', 'routeName', 'screenName', 'moduleName',
+          'operationName', 'errorType', 'errorMessage', 'stackTrace', 'fatal',
+          'source', 'status', 'adminNote', 'receivedAt', 'resolvedAt',
+          'resolvedBy', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'schemaVersion', 'fingerprint', 'ownerUid', 'libraryId',
+          'deviceInstallId', 'deviceManufacturer', 'deviceModel', 'platform',
+          'androidVersion', 'androidSdkInt', 'appVersion', 'buildNumber',
+          'environment', 'routeName', 'screenName', 'moduleName',
+          'operationName', 'errorType', 'errorMessage', 'stackTrace', 'fatal',
+          'source', 'status', 'adminNote', 'receivedAt', 'resolvedAt',
+          'resolvedBy', 'updatedAt'
+        ])
+        && data.schemaVersion == 1
+        && data.ownerUid == request.auth.uid
+        && validCrashText(data, 'fingerprint', 64)
+        && data.fingerprint.size() >= 32
+        && validCrashText(data, 'ownerUid', 128)
+        && validCrashText(data, 'libraryId', 128)
+        && validCrashText(data, 'deviceInstallId', 128)
+        && validCrashText(data, 'deviceManufacturer', 100)
+        && validCrashText(data, 'deviceModel', 100)
+        && validCrashText(data, 'platform', 30)
+        && validCrashText(data, 'androidVersion', 30)
+        && (data.androidSdkInt == null || data.androidSdkInt is int)
+        && validCrashText(data, 'appVersion', 40)
+        && validCrashText(data, 'buildNumber', 40)
+        && validCrashText(data, 'environment', 20)
+        && data.environment in ['debug', 'profile', 'release']
+        && validCrashText(data, 'routeName', 160)
+        && validCrashText(data, 'screenName', 120)
+        && validCrashText(data, 'moduleName', 120)
+        && validCrashText(data, 'operationName', 120)
+        && validCrashText(data, 'errorType', 200)
+        && data.errorType.size() > 0
+        && validCrashText(data, 'errorMessage', 500)
+        && validCrashText(data, 'stackTrace', 12000)
+        && data.fatal is bool
+        && validCrashText(data, 'source', 50)
+        && data.status == 'open'
+        && data.adminNote == ''
+        && data.resolvedAt == null
+        && data.resolvedBy == ''
+        && data.receivedAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function validCrashWorkflowUpdate() {
+      let data = request.resource.data;
+      let changed = data.diff(resource.data).changedKeys();
+      return isSuperAdmin()
+        && changed.hasOnly(['status', 'adminNote', 'resolvedAt', 'resolvedBy', 'updatedAt'])
+        && data.status in ['open', 'investigating', 'resolved', 'ignored']
+        && validCrashText(data, 'adminNote', 2000)
+        && data.updatedAt == request.time
+        && ((data.status == 'resolved'
+              && data.resolvedAt == request.time
+              && data.resolvedBy == request.auth.uid)
+            || (data.status != 'resolved'
+              && data.resolvedAt == null
+              && data.resolvedBy == ''));
+    }
+
+    function validSubscriptionRequestCreate() {
+      let keys = request.resource.data.keys();
+      return request.auth != null
+        && isUnblockedOwner(request.resource.data.ownerUid)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.libraryId == 'default_library'
+        && request.resource.data.planId is string
+        && request.resource.data.billingCycle in ['monthly', 'sixMonths', 'yearly']
+        && request.resource.data.durationMonths is int
+        && request.resource.data.clientOriginalAmount is number
+        && request.resource.data.clientDiscountAmount is number
+        && request.resource.data.clientFinalAmount is number
+        && request.resource.data.clientPaidAmount is number
+        && exists(/databases/$(database)/documents/plans/$(request.resource.data.planId))
+        && get(/databases/$(database)/documents/plans/$(request.resource.data.planId)).data.isActive == true
+        && keys.hasOnly([
+          'status',
+          'priority',
+          'requestType',
+          'ownerUid',
+          'userId',
+          'libraryId',
+          'ownerEmail',
+          'ownerName',
+          'ownerPhone',
+          'ownerAddress',
+          'libraryName',
+          'libraryLogoUrl',
+          'planId',
+          'planName',
+          'billingCycle',
+          'durationMonths',
+          'clientOriginalAmount',
+          'clientDiscountAmount',
+          'clientFinalAmount',
+          'clientPaidAmount',
+          'couponId',
+          'couponCode',
+          'couponPlanId',
+          'clientDiscountType',
+          'clientDiscountValue',
+          'paymentMethod',
+          'transactionId',
+          'paymentScreenshotUrl',
+          'paymentNotes',
+          'hasPreviousPlan',
+          'currentPlanId',
+          'currentPlanName',
+          'currentPlanExpiry',
+          'ownerCreatedAt',
+          'lastLoginAt',
+          'students',
+          'rooms',
+          'seats',
+          'occupiedSeats',
+          'shifts',
+          'timeline',
+          'currency',
+          'createdAt',
+          'updatedAt'
+        ])
+        && !keys.hasAny([
+          'approvedAt',
+          'approvedBy',
+          'reviewedAt',
+          'reviewedBy',
+          'subscriptionId',
+          'finalApprovedAmount',
+          'paymentStatus',
+          'verifiedAmount',
+          'verifiedDiscount',
+          'originalAmount',
+          'discountAmount',
+          'finalAmount',
+          'paidAmount'
+        ]);
+    }
+
+    function subscriptionRequestAdminUpdateSafe() {
+      return isSuperAdmin()
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.planId == resource.data.planId
+        && request.resource.data.billingCycle == resource.data.billingCycle
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.status in ['pending', 'needs_review', 'approved', 'rejected'];
+    }
+
+    match /super_admins/{adminUid} {
+      allow read: if request.auth != null && request.auth.uid == adminUid;
+      allow write: if false;
+    }
+
+    match /crash_reports/{reportId} {
+      allow create: if validCrashReportCreate(reportId);
+      allow read: if isSuperAdmin();
+      allow update: if validCrashWorkflowUpdate();
+      allow delete: if false;
+    }
+
+    match /system_stats/{docId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /plans/{planId} {
+      allow read: if isSuperAdmin() || (request.auth != null && isUnblockedOwner(request.auth.uid));
+      allow write: if isSuperAdmin();
+    }
+
+    match /subscriptions/{subscriptionId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /subscription_history/{historyId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /subscription_requests/{requestId} {
+      allow read: if isSuperAdmin()
+        || (request.auth != null && isUnblockedOwner(resource.data.ownerUid));
+      allow create: if validSubscriptionRequestCreate();
+      allow update: if subscriptionRequestAdminUpdateSafe();
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /coupons/{couponId} {
+      allow read: if isSuperAdmin()
+        || (request.auth != null
+          && isUnblockedOwner(request.auth.uid)
+          && resource.data.isActive == true
+          && (!('expiresAt' in resource.data) || resource.data.expiresAt > request.time)
+          && (resource.data.targetOwnerUid == request.auth.uid
+            || resource.data.isGlobal == true
+            || resource.data.scope == 'global'));
+      allow write: if isSuperAdmin();
+    }
+
+    match /support_tickets/{ticketId} {
+      allow read, update: if isSuperAdmin();
+      allow create: if request.auth != null
+        && (isSuperAdmin() || isUnblockedOwner(request.auth.uid));
+      allow delete: if false;
+    }
+    match /account_deletion_requests/{ownerUid} {
+      // Owner apni request dekh sakta hai.
+      // Super Admin sab requests dekh sakta hai.
+      allow read: if isOwner(ownerUid) || isSuperAdmin();
+
+      // Owner deletion request create kar sakta hai.
+      allow create: if isOwner(ownerUid)
+        && request.resource.data.ownerUid == ownerUid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requestedAt == request.time;
+
+      // Sirf Super Admin request ko approve/reject/complete karega.
+      allow update: if isSuperAdmin();
+
+      // Sirf Super Admin request delete kar sakta hai.
+      allow delete: if isSuperAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /app_config/{docId} {
+      allow read: if request.auth != null;
+      allow create, update: if isSuperAdmin()
+        && hasValidSubscriptionExpiryWarningDays();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /admin_logs/{logId} {
+      allow read, create: if isSuperAdmin();
+      allow update, delete: if false;
+    }
+
+    match /users/{uid} {
+      // Root reads preserve the existing blocked-account UI and signup checks.
+      allow read: if isOwner(uid) || isSuperAdmin();
+      allow create: if isOwner(uid);
+      allow update: if isSuperAdmin()
+        || (isUnblockedOwner(uid)
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status'])
+          && loginPhoneUnchanged()
+          && setupCompletionDoesNotRegress()
+          && (hasActiveSubscription(uid) || isSafeOwnerMetadataUpdate()));
+          allow delete: if false;
+
+      match /account_status/{docId} {
+        allow read: if (docId == 'current' && isOwner(uid)) || isSuperAdmin();
+        allow write: if isSuperAdmin();
+      }
+
+      match /internal/{docId} {
+        allow read: if docId == 'trusted_time' && isUnblockedOwner(uid);
+        allow create, update: if docId == 'trusted_time'
+          && isValidTrustedTimeWrite(uid);
+        allow delete: if false;
+      }
+
+      match /subscription/{docId} {
+        allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+        allow create: if isSuperAdmin();
+        allow update: if isSuperAdmin();
+        allow delete: if false;
+      }
+
+      match /profile/{docId} {
+        allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+        allow create: if isUnblockedOwner(uid);
+        allow update: if isUnblockedOwner(uid)
+          && hasActiveSubscription(uid)
+          && loginPhoneUnchanged();
+        allow delete: if false;
+      }
+
+     match /devices/{deviceId} {
+       allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+
+       // Device registration/removal server Cloud Functions se hi hoga.
+       // Firebase Admin SDK security rules bypass karta hai.
+       allow create, update, delete: if false;
+     }
+
+      match /libraries/{libraryId} {
+        allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+        allow create: if isUnblockedOwner(uid) && libraryId == 'default_library';
+        allow update: if isUnblockedOwner(uid) && hasActiveSubscription(uid) && protectedFieldsUnchanged();
+        allow delete: if false;
+
+      match /student_search_index/{docId} {
+        allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+
+        // Search index server Cloud Function maintain karega.
+        // Client ise directly create/update/delete nahi karega.
+        allow create, update, delete: if false;
+      }
+               match /students/{studentId} {
+                 allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+                 allow create: if isUnblockedOwner(uid)
+                   && hasActiveSubscription(uid)
+                   && hasValidStudentCreationReservation(uid, libraryId, studentId)
+                   && (validStudentCodeCreate(uid, libraryId, studentId)
+                     || validStudentRestore(uid, libraryId, studentId));
+          allow update: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && protectedFieldsUnchanged()
+            && validStudentCodeUpdate()
+            && validStudentTimedUpdate(uid, libraryId, studentId);
+          allow delete: if isUnblockedOwner(uid) && hasActiveSubscription(uid);
+        }
+
+        match /counters/student_code {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validStudentCodeCounterCreate(uid, libraryId);
+          allow update: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validStudentCodeCounterUpdate(uid, libraryId);
+          allow delete: if false;
+        }
+       match /counters/{counterId} {
+         allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+
+         allow create: if counterId == 'receipt'
+           && isUnblockedOwner(uid)
+           && hasActiveSubscription(uid)
+           && validReceiptCounterCreate(uid, libraryId);
+
+         allow update: if counterId == 'receipt'
+           && isUnblockedOwner(uid)
+           && hasActiveSubscription(uid)
+           && validReceiptCounterUpdate(uid, libraryId);
+
+         allow delete: if false;
+       }
+
+        match /seat_assignments/{assignmentId} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validSeatAssignmentCreate(uid, libraryId, assignmentId);
+          allow update: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validSeatAssignmentUpdate(uid, libraryId, assignmentId);
+          allow delete: if false;
+        }
+
+        match /seat_schedules/{seatId} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create, update: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validSeatScheduleWrite(uid, libraryId, seatId);
+          allow delete: if false;
+        }
+
+        match /deleted_records/{recordId} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create: if isUnblockedOwner(uid) && hasActiveSubscription(uid);
+          allow update: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && protectedFieldsUnchanged();
+          allow delete: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && resource.data.module == 'students'
+            && resource.data.originalId == recordId
+            && existsAfter(/databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/students/$(recordId))
+            && getAfter(/databases/$(database)/documents/users/$(uid)/libraries/$(libraryId)/students/$(recordId)).data.studentCode
+              == resource.data.studentCode;
+        }
+
+        match /{subCollection}/{docId} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+
+          /*
+           * rooms + seats creation is server-only.
+           *
+           * entitlement_internal is also server-only because it contains
+           * the seat creation transaction lock.
+           */
+          allow create: if !(subCollection in [
+                'students',
+                'counters',
+                'seat_assignments',
+                'seat_schedules',
+                'deleted_records',
+                'rooms',
+                'seats',
+                'expenses',
+                'entitlement_internal',
+                'student_search_index'
+
+              ])
+            && isUnblockedOwner(uid)
+            && hasActiveSubscription(uid);
+
+          /*
+           * Existing room/seat UPDATE behaviour remains available because
+           * edit room, seat status, booking etc. already depend on it.
+           *
+           * Only entitlement_internal must never be writable by client.
+           */
+          allow update: if !(subCollection in [
+                'students',
+                'counters',
+                'seat_assignments',
+                'seat_schedules',
+                'deleted_records',
+                'entitlement_internal',
+                'student_search_index'
+              ])
+            && isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && protectedFieldsUnchanged();
+
+         allow delete: if isUnblockedOwner(uid)
+           && hasActiveSubscription(uid)
+           && subCollection in [
+             'rooms',
+             'seats',
+             'expenses',
+             'alerts'
+           ];
+        }
+      }
+    }
+
+    match /login_index/{docId} {
+      allow read: if request.auth != null
+        && isUnblockedOwner(resource.data.ownerUid);
+      // Compatibility for already-released signup clients only. A client can
+      // write exactly its own server-assigned username alias and cannot
+      // overwrite or reassign another owner's alias.
+      allow create, update: if validLegacyLoginIndexWrite(docId);
+      allow delete: if false;
+    }
+
+    match /auth_phone_index/{docId} {
+      allow read, write: if false;
+    }
+
+    match /auth_phone_assignments/{docId} {
+      allow read, write: if false;
+    }
+
+    match /auth_phone_login_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

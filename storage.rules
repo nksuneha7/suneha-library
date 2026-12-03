@@ -1,0 +1,64 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isOwner(ownerUid) {
+      return request.auth != null &&
+             request.auth.uid == ownerUid;
+    }
+
+    match /users/{ownerUid}/libraries/default_library/student_photos/{studentId}/{fileName} {
+
+      allow get: if isOwner(ownerUid);
+
+      allow list: if false;
+
+      allow create: if isOwner(ownerUid)
+                    && request.resource.size > 0
+                    && request.resource.size <= 1024 * 1024
+                    && request.resource.contentType == 'image/jpeg'
+                    && fileName.matches('profile_[0-9]+[.]jpg');
+
+      allow update: if false;
+
+      allow delete: if isOwner(ownerUid);
+    }
+
+    match /users/{ownerUid}/libraries/{libraryId}/students/{studentId}/profile/{fileName} {
+
+      allow get: if isOwner(ownerUid);
+
+      allow list: if false;
+
+      allow create: if isOwner(ownerUid)
+                    && request.resource.size > 0
+                    && request.resource.size <= 1024 * 1024
+                    && request.resource.contentType == 'image/jpeg'
+                    && fileName.matches('profile_[0-9]+[.]jpg');
+
+      allow update: if false;
+
+      allow delete: if isOwner(ownerUid);
+    }
+
+    match /users/{ownerUid}/libraries/default_library/branding/{fileName} {
+
+      allow get: if isOwner(ownerUid);
+
+      allow list: if false;
+
+      allow create, update: if isOwner(ownerUid)
+                            && fileName == 'library_logo.jpg'
+                            && request.resource.size > 0
+                            && request.resource.size <= 1024 * 1024
+                            && request.resource.contentType == 'image/jpeg';
+
+      allow delete: if isOwner(ownerUid);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

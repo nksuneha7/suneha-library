@@ -1,0 +1,5 @@
+{
+  "functions/security/authorization_contract.js": "b2ef029cd014dc889bdae952363849eef37806217fc98ac8f9229fb463e304cf",
+  "functions/security/installation_proof.js": "592ac5a5f9e8c796cc52e5913ac27bcd79ef773ef55525e400cc11407133d7f0",
+  "functions/security/owner_authorization.js": "0b228ad6da04edbc5974a407a4749499be4f5a43682dbf9edd5efa519a25a569"
+}

@@ -1,0 +1,4 @@
+﻿class DeviceModel {
+  const DeviceModel();
+}
+

@@ -1,0 +1,54 @@
+warning: in the working copy of 'firestore.indexes.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/add_fee_screen.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/add_student_screen.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/auth_gate.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/dashboard_screen.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/main_navigation_screen.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/pending_fee_screen.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/student_list_screen.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/student_view_screen.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/screens/subscription/user_subscription_models.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/services/firestore_service.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/services/first_free_plan_service.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/services/friendly_error_message.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/services/local_subscription_cache_service.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/services/subscription_guard_service.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/services/subscription_write_guard_service.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/super_admin/modules/plans/models/subscription_plan_model.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/super_admin/modules/plans/services/plans_service.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/super_admin/modules/plans/widgets/plan_card.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/super_admin/modules/plans/widgets/plan_form.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/super_admin/modules/subscription_requests/repositories/subscription_requests_repository.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/super_admin/modules/subscriptions/models/owner_subscription_model.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/super_admin/modules/subscriptions/repositories/subscriptions_repository.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lib/super_admin/services/admin_subscription_service.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'test/services/local_subscription_cache_service_test.dart', LF will be replaced by CRLF the next time Git touches it
+ .gitignore                                         |   2 [32m+[m[31m-[m
+ firestore.indexes.json                             |   1 [32m+[m
+ lib/screens/add_fee_screen.dart                    |  13 [32m+[m[31m-[m
+ lib/screens/add_student_screen.dart                |   6 [32m+[m
+ lib/screens/auth_gate.dart                         | 119 [32m++++[m[31m-[m
+ lib/screens/dashboard_screen.dart                  |  17 [32m+[m
+ lib/screens/library_step_two_screen.dart           |  80 [32m++[m[31m-[m
+ lib/screens/main_navigation_screen.dart            |   4 [32m+[m[31m-[m
+ lib/screens/pending_fee_screen.dart                |  82 [32m++[m[31m-[m
+ lib/screens/student_list_screen.dart               |  98 [32m+++[m[31m-[m
+ lib/screens/student_view_screen.dart               |  37 [32m+[m[31m-[m
+ .../subscription/user_subscription_models.dart     |  65 [32m++[m[31m-[m
+ lib/services/auth_service.dart                     | 110 [32m+++[m[31m--[m
+ lib/services/firestore_service.dart                |  69 [32m++[m[31m-[m
+ lib/services/first_free_plan_service.dart          |  32 [32m+[m[31m-[m
+ lib/services/friendly_error_message.dart           |   9 [32m+[m[31m-[m
+ lib/services/local_subscription_cache_service.dart |  55 [32m++[m[31m-[m
+ lib/services/subscription_guard_service.dart       |  16 [32m+[m[31m-[m
+ lib/services/subscription_write_guard_service.dart |  61 [32m++[m[31m-[m
+ .../plans/models/subscription_plan_model.dart      | 100 [32m+++[m[31m-[m
+ .../modules/plans/services/plans_service.dart      |  25 [32m+[m[31m-[m
+ .../modules/plans/widgets/plan_card.dart           |   4 [32m+[m[31m-[m
+ .../modules/plans/widgets/plan_form.dart           | 548 [32m++++++++++++++++++[m[31m---[m
+ .../subscription_requests_repository.dart          |  21 [32m+[m[31m-[m
+ .../models/owner_subscription_model.dart           |  10 [32m+[m
+ .../repositories/subscriptions_repository.dart     |  46 [32m+[m[31m-[m
+ .../services/admin_subscription_service.dart       |  84 [32m+++[m[31m-[m
+ .../local_subscription_cache_service_test.dart     |  78 [32m++[m[31m-[m
+ 28 files changed, 1538 insertions(+), 254 deletions(-)

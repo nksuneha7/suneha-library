@@ -1,0 +1,76 @@
+name: my123
+description: "A new Flutter project."
+publish_to: 'none'
+
+version: 1.0.14+14
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+
+  firebase_core: ^2.32.0
+  firebase_auth: ^4.20.0
+  cloud_firestore: ^4.17.5
+  cloud_functions: ^4.7.6
+  android_id: 0.5.2+1
+
+  firebase_crashlytics: ^3.5.7
+
+  firebase_storage: ^11.7.7
+
+  google_sign_in: ^6.2.1
+  url_launcher: ^6.3.0
+
+  image_picker: ^1.1.2
+  image_cropper: ^12.2.1
+  flutter_image_compress: ^2.3.0
+  cached_network_image: ^3.4.0
+
+  path_provider: ^2.1.4
+  path: ^1.9.0
+  device_info_plus: ^10.1.2
+  package_info_plus: ^8.0.2
+  crypto: ^3.0.6
+
+  pdf: ^3.11.1
+  printing: 5.12.0
+
+  permission_handler: ^11.3.1
+  flutter_local_notifications: ^17.2.1
+
+  # Google Play Billing
+  in_app_purchase: ^3.3.0
+  in_app_purchase_android: 0.5.0
+  excel: ^4.0.6
+  share_plus: ^10.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+
+  image_path: "assets/sunehaiconbg.png"
+
+  adaptive_icon_background: "#1A0758"
+  adaptive_icon_foreground: "assets/sunehalibicon.png"
+  adaptive_icon_foreground_inset: 20
+  min_sdk_android: 21
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/

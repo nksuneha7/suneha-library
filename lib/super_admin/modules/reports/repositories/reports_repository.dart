@@ -1,0 +1,4 @@
+﻿class ReportsRepository {
+  const ReportsRepository();
+}
+

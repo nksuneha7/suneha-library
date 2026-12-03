@@ -1,0 +1,4 @@
+﻿class AdminResult {
+  const AdminResult();
+}
+

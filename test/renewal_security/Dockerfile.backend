@@ -1,0 +1,23 @@
+# Online dependency/JAR preparation only. No test or Firebase production API calls.
+FROM eclipse-temurin:21-jre-jammy AS java
+FROM node:22-bookworm-slim
+COPY --from=java /opt/java/openjdk /opt/java/openjdk
+ENV JAVA_HOME=/opt/java/openjdk
+ENV PATH=/opt/java/openjdk/bin:$PATH
+ENV FIREBASE_EMULATORS_PATH=/opt/emulators
+RUN npm install --prefix /opt/backend-tools --ignore-scripts --no-audit --no-fund \
+    firebase-tools@15.28.1 firebase-admin@13.10.0
+RUN /opt/backend-tools/node_modules/.bin/firebase setup:emulators:firestore --non-interactive
+WORKDIR /suite
+COPY firebase.renewal-emulator.json firestore.rules storage.rules ./
+COPY functions/security/authorization_contract.js functions/security/installation_proof.js functions/security/owner_authorization.js ./functions/security/
+COPY test/renewal_security/backend*.mjs test/renewal_security/backend-sources.json test/renewal_security/isolation.mjs test/renewal_security/rules.integration.test.mjs test/renewal_security/Dockerfile.backend test/renewal_security/Dockerfile.backend.dockerignore test/renewal_security/MILESTONE3.md ./test/renewal_security/
+COPY .github/workflows/main-renewal-backend.yml ./.github/workflows/
+ENV HOME=/tmp/home XDG_CONFIG_HOME=/tmp/home/.config XDG_CACHE_HOME=/tmp/home/.cache
+ENV FIREBASE_CLI_DISABLE_UPDATE_CHECK=true CI=true
+ENV GCLOUD_PROJECT=demo-suneha-main-renewal GOOGLE_CLOUD_PROJECT=demo-suneha-main-renewal
+ENV FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9198 FIRESTORE_EMULATOR_HOST=127.0.0.1:8188
+ENV FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9298 RENEWAL_CONTAINER=network-none
+ENV JAVA_TOOL_OPTIONS=-Xmx768m
+USER 10001:10001
+ENTRYPOINT ["node", "--max-old-space-size=192", "test/renewal_security/backend-run.mjs"]

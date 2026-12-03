@@ -1,0 +1,10 @@
+**
+!firebase.renewal-emulator.json
+!firestore.rules
+!storage.rules
+!test/
+!test/renewal_security/
+!test/renewal_security/isolation.mjs
+!test/renewal_security/rules.integration.test.mjs
+!test/renewal_security/run.mjs
+!test/renewal_security/offline.test.mjs

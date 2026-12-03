@@ -1,0 +1,4 @@
+﻿class SuperAdminRouter {
+  const SuperAdminRouter();
+}
+

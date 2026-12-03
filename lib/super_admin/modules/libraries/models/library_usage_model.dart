@@ -1,0 +1,4 @@
+﻿class LibraryUsageModel {
+  const LibraryUsageModel();
+}
+

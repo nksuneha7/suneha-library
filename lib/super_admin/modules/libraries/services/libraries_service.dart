@@ -1,0 +1,4 @@
+﻿class LibrariesService {
+  const LibrariesService();
+}
+

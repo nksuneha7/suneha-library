@@ -1,0 +1,4 @@
+﻿class LibrariesRepository {
+  const LibrariesRepository();
+}
+

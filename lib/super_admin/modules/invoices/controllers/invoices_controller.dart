@@ -1,0 +1,4 @@
+﻿class InvoicesController {
+  const InvoicesController();
+}
+

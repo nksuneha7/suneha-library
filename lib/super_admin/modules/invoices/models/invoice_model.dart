@@ -1,0 +1,4 @@
+﻿class InvoiceModel {
+  const InvoiceModel();
+}
+

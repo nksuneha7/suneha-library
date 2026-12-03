@@ -1,0 +1,4 @@
+﻿class SuperAdminFirestoreService {
+  const SuperAdminFirestoreService();
+}
+

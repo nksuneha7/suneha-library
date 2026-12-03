@@ -1,0 +1,4 @@
+﻿class InvoicesService {
+  const InvoicesService();
+}
+

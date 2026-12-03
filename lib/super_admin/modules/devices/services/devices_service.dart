@@ -1,0 +1,4 @@
+﻿class DevicesService {
+  const DevicesService();
+}
+

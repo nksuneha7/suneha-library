@@ -1,0 +1,63 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "emulators": {
+    "auth": {
+      "port": 9099
+    },
+    "firestore": {
+      "port": 8080
+    },
+    "functions": {
+      "port": 5001
+    },
+    "ui": {
+      "enabled": true,
+      "port": 4000
+    },
+    "singleProjectMode": true
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "my123-99994",
+          "appId": "1:153887940001:android:ac9e0f8b3165e32218ffe0",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "my123-99994",
+          "configurations": {
+            "android": "1:153887940001:android:ac9e0f8b3165e32218ffe0",
+            "ios": "1:153887940001:ios:23f5f1636c4919c118ffe0",
+            "macos": "1:153887940001:ios:23f5f1636c4919c118ffe0",
+            "web": "1:153887940001:web:f5eb4870cf4cc18918ffe0",
+            "windows": "1:153887940001:web:1a204ce30cc24a9218ffe0"
+          }
+        }
+      }
+    }
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "disallowLegacyRuntimeConfig": true,
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "firebase-debug.*.log",
+        "*.local"
+      ],
+      "predeploy": []
+    }
+  ]
+}

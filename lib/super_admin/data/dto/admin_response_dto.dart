@@ -1,0 +1,4 @@
+﻿class AdminResponseDto {
+  const AdminResponseDto();
+}
+

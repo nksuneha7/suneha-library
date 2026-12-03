@@ -1,0 +1,4 @@
+﻿class SuperAdminFunctionsService {
+  const SuperAdminFunctionsService();
+}
+

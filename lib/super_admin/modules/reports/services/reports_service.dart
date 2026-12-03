@@ -1,0 +1,4 @@
+﻿class ReportsService {
+  const ReportsService();
+}
+

@@ -1,0 +1,4 @@
+﻿class InvoicesRepository {
+  const InvoicesRepository();
+}
+

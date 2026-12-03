@@ -1,0 +1,4 @@
+﻿class LibraryOwnerModel {
+  const LibraryOwnerModel();
+}
+

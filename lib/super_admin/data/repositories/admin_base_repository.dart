@@ -1,0 +1,4 @@
+﻿class AdminBaseRepository {
+  const AdminBaseRepository();
+}
+
