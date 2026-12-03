@@ -1,0 +1,304 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:my123/models/attendance_models.dart';
+import 'package:my123/models/student_model.dart';
+import 'package:my123/screens/attendance/attendance_screen.dart';
+import 'package:my123/screens/attendance/library_desk_qr_screen.dart';
+
+StudentModel _student({
+  required String id,
+  required String code,
+  required String name,
+  required String shiftId,
+  required String shiftName,
+  String roomName = 'Hall A',
+  String seatId = 'A-01',
+  String studentType = 'booked',
+}) {
+  return StudentModel.empty().copyWith(
+    id: id,
+    studentCode: code,
+    studentName: name,
+    shiftId: shiftId,
+    shiftName: shiftName,
+    roomId: 'room_1',
+    roomName: roomName,
+    seatId: seatId,
+    seatDocId: '${roomName}_$seatId',
+    studentType: studentType,
+    phoneNumber: '9876543210',
+  );
+}
+
+DailyAttendanceSnapshot _buildSnapshot({
+  Map<String, AttendanceRecordModel>? records,
+}) {
+  final today = DateTime(2026, 12, 3);
+  final s1 = _student(
+    id: 'stu_1',
+    code: 'STD-0001',
+    name: 'Rahul Kumar',
+    shiftId: 'morning',
+    shiftName: 'Morning',
+    seatId: 'A-04',
+  );
+  final s2 = _student(
+    id: 'stu_2',
+    code: 'STD-0002',
+    name: 'Priya Sharma',
+    shiftId: 'evening',
+    shiftName: 'Evening',
+    roomName: 'Hall B',
+    seatId: 'B-02',
+  );
+  final s3 = _student(
+    id: 'stu_3',
+    code: 'STD-0003',
+    name: 'Aman Demo',
+    shiftId: 'morning',
+    shiftName: 'Morning',
+    roomName: '',
+    seatId: '',
+    studentType: 'demo',
+  );
+
+  final map = records ??
+      <String, AttendanceRecordModel>{
+        'stu_1::morning': AttendanceRecordModel.fromStudent(
+          ownerUid: 'owner_1',
+          libraryId: 'default_library',
+          student: s1,
+          dateKey: '2026-12-03',
+          status: AttendanceStatus.present,
+          checkState: AttendanceCheckState.inside,
+          checkInAt: DateTime.utc(2026, 12, 3, 1, 0),
+        ),
+      };
+
+  return DailyAttendanceSnapshot(
+    dateKey: '2026-12-03',
+    istDate: today,
+    todayIst: today,
+    isTimeVerified: true,
+    students: [s1, s2, s3],
+    shifts: const [
+      AttendanceShiftOption(
+        id: 'morning',
+        shiftKey: 'morning',
+        name: 'Morning',
+      ),
+      AttendanceShiftOption(
+        id: 'evening',
+        shiftKey: 'evening',
+        name: 'Evening',
+      ),
+    ],
+    rooms: const ['Hall A', 'Hall B'],
+    recordsByStudentAndShift: map,
+    historicalOrphanRecords: const <AttendanceRecordModel>[],
+    summary: AttendanceDailySummaryModel.fromRecords(
+      ownerUid: 'owner_1',
+      libraryId: 'default_library',
+      dateKey: '2026-12-03',
+      records: map.values,
+    ),
+  );
+}
+
+void main() {
+  testWidgets('marks student status, filters by shift, and unmarks cleanly',
+      (tester) async {
+    var statusCalls = 0;
+    var clearCalls = 0;
+    final snap = _buildSnapshot();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AttendanceScreen(
+          initialSnapshot: snap,
+          isReadOnlyOverride: false,
+          markStatusFn: ({
+            required StudentModel student,
+            required DateTime targetIstDate,
+            required AttendanceStatus status,
+          }) async {
+            statusCalls++;
+            return AttendanceRecordModel.fromStudent(
+              ownerUid: 'owner_1',
+              libraryId: 'default_library',
+              student: student,
+              dateKey: '2026-12-03',
+              status: status,
+              checkState: status.isPresentLike
+                  ? AttendanceCheckState.inside
+                  : AttendanceCheckState.none,
+            );
+          },
+          clearRecordFn: ({
+            required AttendanceRecordModel record,
+            required DateTime targetIstDate,
+          }) async {
+            clearCalls++;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Rahul Kumar'), findsOneWidget);
+    expect(find.text('Priya Sharma'), findsOneWidget);
+    expect(find.text('Demo'), findsOneWidget);
+    expect(find.text('2 unmarked'), findsOneWidget);
+
+    // Filter by Evening shift
+    await tester.tap(find.text('Evening'));
+    await tester.pump();
+    expect(find.text('Priya Sharma'), findsOneWidget);
+    expect(find.text('Rahul Kumar'), findsNothing);
+
+    // Mark Priya Sharma as Absent
+    await tester.tap(find.text('A').first);
+    await tester.pumpAndSettle();
+    expect(statusCalls, 1);
+    expect(find.text('0 unmarked'), findsOneWidget);
+
+    // Tap Absent again to clear/unmark
+    await tester.tap(find.text('A').first);
+    await tester.pumpAndSettle();
+    expect(clearCalls, 1);
+    expect(find.text('1 unmarked'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('blocks edits in read-only mode when subscription expired',
+      (tester) async {
+    var writeCalled = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AttendanceScreen(
+          initialSnapshot: _buildSnapshot(),
+          isReadOnlyOverride: true,
+          markStatusFn: ({
+            required StudentModel student,
+            required DateTime targetIstDate,
+            required AttendanceStatus status,
+          }) async {
+            writeCalled = true;
+            return AttendanceRecordModel.fromStudent(
+              ownerUid: 'owner_1',
+              libraryId: 'default_library',
+              student: student,
+              dateKey: '2026-12-03',
+              status: status,
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      find.text(
+        'Subscription expired — View only mode. Renew plan to mark or edit attendance.',
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('P').last);
+    await tester.pump();
+    expect(writeCalled, isFalse);
+  });
+
+  testWidgets('bulk marks remaining unmarked students Present after confirmation',
+      (tester) async {
+    List<StudentModel>? bulkStudents;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AttendanceScreen(
+          initialSnapshot: _buildSnapshot(),
+          isReadOnlyOverride: false,
+          loadRegisterFn: ({DateTime? targetIstDate}) async => _buildSnapshot(),
+          markRemainingPresentFn: ({
+            required List<StudentModel> students,
+            required DateTime targetIstDate,
+          }) async {
+            bulkStudents = students;
+            return students.length;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Mark Remaining Present'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mark Remaining Present?'), findsOneWidget);
+
+    await tester.tap(find.text('Mark 2 Present'));
+    await tester.pumpAndSettle();
+
+    expect(bulkStudents, isNotNull);
+    expect(bulkStudents!.map((s) => s.id), containsAll(['stu_2', 'stu_3']));
+  });
+
+  testWidgets('renders cleanly with zero overflow on narrow 320px phone width',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AttendanceScreen(
+          initialSnapshot: _buildSnapshot(),
+          isReadOnlyOverride: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Rahul Kumar'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('LibraryDeskQrScreen displays QR version and saves settings',
+      (tester) async {
+    AttendanceSettingsModel? savedModel;
+    var regenerated = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryDeskQrScreen(
+          initialSettings: const AttendanceSettingsModel(
+            ownerUid: 'owner_1',
+            libraryId: 'default_library',
+            qrSecret: 'InitialSecret1234',
+            qrVersion: 1,
+          ),
+          saveSettingsFn: (
+            settings, {
+            bool regenerateSecret = false,
+          }) async {
+            savedModel = settings;
+            regenerated = regenerateSecret;
+            return settings;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('QR v1'), findsOneWidget);
+    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save Settings'));
+    await tester.tap(find.text('Save Settings'));
+    await tester.pumpAndSettle();
+
+    expect(savedModel, isNotNull);
+    expect(regenerated, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+}

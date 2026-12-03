@@ -530,6 +530,128 @@ service cloud.firestore {
         && request.resource.data.status in ['pending', 'needs_review', 'approved', 'rejected'];
     }
 
+    function validAttendanceStatus(status) {
+      return status in ['present', 'absent', 'late', 'leave'];
+    }
+
+    function validAttendanceCheckState(checkState) {
+      return checkState in ['inside', 'checked_out', 'none'];
+    }
+
+    function validAttendanceMarkedSource(source) {
+      return source in [
+        'owner_manual',
+        'owner_bulk',
+        'owner_qr',
+        'student_qr',
+        'kiosk'
+      ];
+    }
+
+    function validAttendanceRecordCreate(uid, libraryId, recordId) {
+      let data = request.resource.data;
+      return data.ownerUid == uid
+        && data.libraryId == libraryId
+        && data.studentId is string
+        && data.studentId.size() > 0
+        && data.shiftKey is string
+        && data.shiftKey.size() > 0
+        && data.dateKey is string
+        && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.monthKey is string
+        && data.monthKey == data.dateKey[0:7]
+        && recordId == data.dateKey + '__' + data.shiftKey + '__' + data.studentId
+        && validAttendanceStatus(data.status)
+        && validAttendanceCheckState(data.checkState)
+        && validAttendanceMarkedSource(data.markedSource)
+        && (!('totalDurationMinutes' in data) || (data.totalDurationMinutes is int && data.totalDurationMinutes >= 0))
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function validAttendanceRecordUpdate() {
+      let data = request.resource.data;
+      return protectedFieldsUnchanged()
+        && data.studentId == resource.data.studentId
+        && data.shiftKey == resource.data.shiftKey
+        && data.dateKey == resource.data.dateKey
+        && data.monthKey == resource.data.monthKey
+        && validAttendanceStatus(data.status)
+        && validAttendanceCheckState(data.checkState)
+        && validAttendanceMarkedSource(data.markedSource)
+        && (!('totalDurationMinutes' in data) || (data.totalDurationMinutes is int && data.totalDurationMinutes >= 0))
+        && data.updatedAt == request.time;
+    }
+
+    function validAttendanceSummaryCounts(data) {
+      return data.presentCount is int && data.presentCount >= 0
+        && data.absentCount is int && data.absentCount >= 0
+        && data.lateCount is int && data.lateCount >= 0
+        && data.leaveCount is int && data.leaveCount >= 0
+        && data.insideCount is int && data.insideCount >= 0
+        && data.checkedOutCount is int && data.checkedOutCount >= 0
+        && data.markedCount is int && data.markedCount >= 0;
+    }
+
+    function validAttendanceSummaryCreate(uid, libraryId, dateKey) {
+      let data = request.resource.data;
+      return data.ownerUid == uid
+        && data.libraryId == libraryId
+        && data.dateKey == dateKey
+        && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.monthKey is string
+        && data.monthKey == dateKey[0:7]
+        && validAttendanceSummaryCounts(data)
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function validAttendanceSummaryUpdate(dateKey) {
+      let data = request.resource.data;
+      return protectedFieldsUnchanged()
+        && data.dateKey == resource.data.dateKey
+        && data.dateKey == dateKey
+        && data.monthKey == resource.data.monthKey
+        && validAttendanceSummaryCounts(data)
+        && data.updatedAt == request.time;
+    }
+
+    function validAttendanceSettingsCreate(uid, libraryId, docId) {
+      let data = request.resource.data;
+      return docId == 'config'
+        && data.ownerUid == uid
+        && data.libraryId == libraryId
+        && data.qrSecret is string
+        && data.qrSecret.size() >= 8
+        && data.qrVersion is int
+        && data.qrVersion >= 1
+        && data.qrMode in ['printed_gps', 'rotating', 'printed_simple']
+        && data.allowedRadiusMeters is int
+        && data.allowedRadiusMeters >= 20
+        && data.minCheckoutGapMinutes is int
+        && data.minCheckoutGapMinutes >= 0
+        && data.allowMultipleSessionsPerDay is bool
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function validAttendanceSettingsUpdate(docId) {
+      let data = request.resource.data;
+      return docId == 'config'
+        && protectedFieldsUnchanged()
+        && data.qrSecret is string
+        && data.qrSecret.size() >= 8
+        && data.qrVersion is int
+        && data.qrVersion >= resource.data.qrVersion
+        && data.qrMode in ['printed_gps', 'rotating', 'printed_simple']
+        && data.allowedRadiusMeters is int
+        && data.allowedRadiusMeters >= 20
+        && data.minCheckoutGapMinutes is int
+        && data.minCheckoutGapMinutes >= 0
+        && data.allowMultipleSessionsPerDay is bool
+        && data.updatedAt == request.time;
+    }
+
     match /super_admins/{adminUid} {
       allow read: if request.auth != null && request.auth.uid == adminUid;
       allow write: if false;
@@ -760,6 +882,40 @@ service cloud.firestore {
               == resource.data.studentCode;
         }
 
+        match /attendance_records/{recordId} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validAttendanceRecordCreate(uid, libraryId, recordId);
+          allow update: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validAttendanceRecordUpdate();
+          allow delete: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid);
+        }
+
+        match /attendance_daily_summary/{dateKey} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validAttendanceSummaryCreate(uid, libraryId, dateKey);
+          allow update: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validAttendanceSummaryUpdate(dateKey);
+          allow delete: if false;
+        }
+
+        match /attendance_settings/{docId} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validAttendanceSettingsCreate(uid, libraryId, docId);
+          allow update: if isUnblockedOwner(uid)
+            && hasActiveSubscription(uid)
+            && validAttendanceSettingsUpdate(docId);
+          allow delete: if false;
+        }
+
         match /{subCollection}/{docId} {
           allow read: if isUnblockedOwner(uid) || isSuperAdmin();
 
@@ -779,7 +935,10 @@ service cloud.firestore {
                 'seats',
                 'expenses',
                 'entitlement_internal',
-                'student_search_index'
+                'student_search_index',
+                'attendance_records',
+                'attendance_daily_summary',
+                'attendance_settings'
 
               ])
             && isUnblockedOwner(uid)
@@ -798,7 +957,10 @@ service cloud.firestore {
                 'seat_schedules',
                 'deleted_records',
                 'entitlement_internal',
-                'student_search_index'
+                'student_search_index',
+                'attendance_records',
+                'attendance_daily_summary',
+                'attendance_settings'
               ])
             && isUnblockedOwner(uid)
             && hasActiveSubscription(uid)

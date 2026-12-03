@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/attendance_models.dart';
 import '../models/student_model.dart';
 import '../services/app_control_preferences.dart';
 import '../services/fee_payment_calculation.dart';
@@ -16,6 +17,7 @@ import '../services/library_branding_service.dart';
 import '../services/library_message_formatter.dart';
 import '../services/owner_data_change_notifier.dart';
 import '../widgets/fee_payment_dialog.dart';
+import '../widgets/student_attendance_calendar_card.dart';
 import 'add_student_screen.dart';
 import 'fee_history_screen.dart';
 
@@ -27,6 +29,7 @@ class StudentViewScreen extends StatefulWidget {
   final bool refreshOnOpen;
   final Widget Function(StudentModel student)? editStudentBuilder;
   final Future<StudentModel?> Function(String studentId)? loadStudentById;
+  final StudentMonthlyAttendanceLoader? attendanceMonthLoader;
 
   const StudentViewScreen({
     super.key,
@@ -35,6 +38,7 @@ class StudentViewScreen extends StatefulWidget {
     this.refreshOnOpen = true,
     this.editStudentBuilder,
     this.loadStudentById,
+    this.attendanceMonthLoader,
   });
 
   @override
@@ -2177,6 +2181,16 @@ class _StudentViewScreenState extends State<StudentViewScreen> {
               _quickActions(student),
               const SizedBox(height: 14),
               _studentDetails(student),
+              const SizedBox(height: 14),
+              StudentAttendanceCalendarCard(
+                student: student,
+                initialTodayIst: widget.trustedNowUtc != null
+                    ? AttendanceDateUtils.istDateFromUtc(widget.trustedNowUtc!)
+                    : null,
+                autoLoad: widget.refreshOnOpen ||
+                    widget.attendanceMonthLoader != null,
+                loadMonthRecordsFn: widget.attendanceMonthLoader,
+              ),
               const SizedBox(height: 14),
               _timeline(student),
               const SizedBox(height: 14),

@@ -174,4 +174,21 @@ Thank you.
 ${LibraryBrandingService.poweredByFooter}
 ''';
   }
+
+  static String attendanceAbsentReminder({
+    required String libraryName,
+    required String studentName,
+    required String dateLabel,
+    required String shiftName,
+  }) {
+    final cleanLibrary = _resolvedLibraryName(libraryName);
+    final cleanShift =
+        shiftName.trim().isEmpty ? 'Library' : shiftName.trim();
+    return 'Hello $studentName,\n\n'
+        'You were marked Absent today ($dateLabel) for the $cleanShift shift at $cleanLibrary.\n'
+        'Please contact library desk if there is any update.\n\n'
+        'Thank you.\n'
+        '- $cleanLibrary\n\n'
+        '${LibraryBrandingService.poweredByFooter}';
+  }
 }

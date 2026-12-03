@@ -20,6 +20,7 @@ import '../widgets/startup_dashboard_skeleton.dart';
 import 'app_control_gate.dart';
 import 'add_student_screen.dart';
 import 'alert_screen.dart';
+import 'attendance/attendance_screen.dart';
 import 'dashboard_reports_screen.dart';
 import 'expenses_history_screen.dart';
 import 'fee_history_screen.dart';
@@ -1085,6 +1086,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     title: 'Students',
                     color: Colors.blue,
                     onTap: () => _openPage(const StudentListScreen()),
+                  ),
+                  _drawerItem(
+                    icon: Icons.fact_check_rounded,
+                    title: 'Attendance',
+                    color: const Color(0xff7c3aed),
+                    onTap: () => _openPage(const AttendanceScreen()),
                   ),
                   _drawerItem(
                     icon: Icons.currency_rupee_rounded,
