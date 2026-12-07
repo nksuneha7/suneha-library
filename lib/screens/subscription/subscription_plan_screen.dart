@@ -1496,6 +1496,7 @@ const _features = [
   _FeatureDefinition('customBranding', 'Custom Branding'),
   _FeatureDefinition('attendanceManagement', 'Attendance Management'),
   _FeatureDefinition('backup', 'Data Backup'),
+  _FeatureDefinition('studentApp', 'Suneha Student App'),
 ];
 
 String _labelFromKey(String key) {

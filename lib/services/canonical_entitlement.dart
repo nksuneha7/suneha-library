@@ -314,7 +314,8 @@ enum EntitlementFeature {
   wallet('wallet'),
   advancedAnalytics('advancedAnalytics'),
   receiptSharing('receiptSharing'),
-  multiDevice('multiDevice');
+  multiDevice('multiDevice'),
+  studentApp('studentApp');
 
   const EntitlementFeature(this.key);
   final String key;
@@ -396,6 +397,11 @@ const Map<EntitlementFeature, List<String>> _featureAliases = {
   EntitlementFeature.exportPdf: ['pdfExport', 'canExportPdf'],
   EntitlementFeature.exportExcel: ['excelExport'],
   EntitlementFeature.advancedAnalytics: ['analytics'],
+  EntitlementFeature.studentApp: [
+    'sunehaStudentApp',
+    'studentAppListing',
+    'studentDirectory',
+  ],
 };
 
 bool _safeFeatureValue(dynamic value) => value is bool && value;

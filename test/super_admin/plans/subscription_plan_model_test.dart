@@ -55,6 +55,7 @@ void main() {
           'reports': true,
           'excelExport': true,
           'backup': true,
+          'studentApp': true,
         },
       );
 
@@ -73,6 +74,7 @@ void main() {
       expect(restored.planVersion, 5);
       expect(restored.features['excelExport'], true);
       expect(restored.features['backup'], true);
+      expect(restored.includesStudentApp, true);
     });
 
     test('unlimited values serialize as zero', () {

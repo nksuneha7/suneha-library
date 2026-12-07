@@ -17,6 +17,7 @@ import '../services/library_branding_service.dart';
 import '../services/library_message_formatter.dart';
 import '../services/owner_data_change_notifier.dart';
 import '../widgets/fee_payment_dialog.dart';
+import '../widgets/student_app_link_card.dart';
 import '../widgets/student_attendance_calendar_card.dart';
 import 'add_student_screen.dart';
 import 'fee_history_screen.dart';
@@ -2190,6 +2191,11 @@ class _StudentViewScreenState extends State<StudentViewScreen> {
                 autoLoad: widget.refreshOnOpen ||
                     widget.attendanceMonthLoader != null,
                 loadMonthRecordsFn: widget.attendanceMonthLoader,
+              ),
+              const SizedBox(height: 14),
+              StudentAppLinkCard(
+                student: student,
+                autoLoad: widget.refreshOnOpen,
               ),
               const SizedBox(height: 14),
               _timeline(student),

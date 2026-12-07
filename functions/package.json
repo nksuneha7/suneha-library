@@ -3,7 +3,7 @@
   "description": "Cloud Functions for Firebase",
   "scripts": {
     "lint": "eslint .",
-    "test": "node --test test/phone_auth_functions.test.js test/phone_index_migration.test.js",
+    "test": "node --test test/phone_auth_functions.test.js test/phone_index_migration.test.js test/student_library_functions.test.js",
     "phone-index:dry-run": "node scripts/backfill_phone_index.js",
     "serve": "firebase emulators:start --only functions",
     "shell": "firebase functions:shell",

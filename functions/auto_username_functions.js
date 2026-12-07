@@ -5,10 +5,21 @@ const {
   HttpsError,
 } = require("firebase-functions/v2/https");
 
+const {getApps, initializeApp} = require("firebase-admin/app");
+const {getAuth} = require("firebase-admin/auth");
 const {
   getFirestore,
   FieldValue,
 } = require("firebase-admin/firestore");
+
+if (getApps().length === 0) {
+  initializeApp();
+}
+
+const {
+  assertNotStudentAccountClaims,
+  assertNotStudentProfileDocument,
+} = require("./student_account_guard");
 
 const db = getFirestore();
 
@@ -26,6 +37,12 @@ exports.ensureOwnerUsername = onCall(async (request) => {
     );
   }
 
+  await assertNotStudentAccountClaims({
+    firebaseAuth: getAuth(),
+    request,
+    uid,
+  });
+
   const ownerRef = db.collection("users").doc(uid);
 
   // Server-only assignment.
@@ -39,6 +56,8 @@ exports.ensureOwnerUsername = onCall(async (request) => {
       .doc("owner_username");
 
   return db.runTransaction(async (transaction) => {
+    await assertNotStudentProfileDocument(db, uid, transaction);
+
     // --------------------------------------------------
     // 1. Existing old owner ka username preserve karo.
     // --------------------------------------------------

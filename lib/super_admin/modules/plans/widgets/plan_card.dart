@@ -158,6 +158,12 @@ class PlanCard extends StatelessWidget {
                     icon: Icons.check_circle_rounded,
                     label: '$enabledFeatureCount features',
                   ),
+                  _InfoChip(
+                    icon: Icons.phonelink_setup_rounded,
+                    label: plan.includesStudentApp
+                        ? 'Student App: On'
+                        : 'Student App: Off',
+                  ),
                 ],
               ),
               const SizedBox(height: 16),

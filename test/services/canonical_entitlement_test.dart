@@ -109,12 +109,14 @@ void main() {
         'attendanceManagement': true,
         'canExportPdf': true,
         'analytics': true,
+        'sunehaStudentApp': true,
       });
       expect(features.isEnabled(EntitlementFeature.whatsapp), isTrue);
       expect(features.isEnabled(EntitlementFeature.reports), isTrue);
       expect(features.isEnabled(EntitlementFeature.attendance), isTrue);
       expect(features.isEnabled(EntitlementFeature.exportPdf), isTrue);
       expect(features.isEnabled(EntitlementFeature.advancedAnalytics), isTrue);
+      expect(features.isEnabled(EntitlementFeature.studentApp), isTrue);
     });
 
     test('unknown and malformed feature values stay disabled', () {

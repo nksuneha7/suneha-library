@@ -55,6 +55,29 @@ const {
 } = require("./student_search_index_functions");
 
 const phoneAuthFunctions = require("./phone_auth_functions");
+const {
+  registerOrVerifyStudentAccount,
+} = require("./student_profile_functions");
+const {
+  createStudentLinkCode,
+  redeemStudentLinkCode,
+  unlinkStudentLibrary,
+  getStudentLibraryDashboard,
+  scanLibraryAttendanceQr,
+} = require("./student_library_functions");
+const {
+  manageStudentAppDirectory,
+  studentLibraryDirectory,
+} = require("./student_directory_functions");
+
+exports.registerOrVerifyStudentAccount = registerOrVerifyStudentAccount;
+exports.createStudentLinkCode = createStudentLinkCode;
+exports.redeemStudentLinkCode = redeemStudentLinkCode;
+exports.unlinkStudentLibrary = unlinkStudentLibrary;
+exports.getStudentLibraryDashboard = getStudentLibraryDashboard;
+exports.scanLibraryAttendanceQr = scanLibraryAttendanceQr;
+exports.manageStudentAppDirectory = manageStudentAppDirectory;
+exports.studentLibraryDirectory = studentLibraryDirectory;
 
 exports.loginOwnerWithPhonePassword =
   phoneAuthFunctions.loginOwnerWithPhonePassword;

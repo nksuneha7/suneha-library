@@ -23,10 +23,47 @@ import '../widgets/add_room_dialog.dart';
 import '../widgets/available_seat_picker_sheet.dart';
 import 'shifts/add_shift_screen.dart';
 
+class StudentAdmissionPrefill {
+  const StudentAdmissionPrefill({
+    this.studentName = '',
+    this.phoneNumber = '',
+    this.fatherName = '',
+    this.address = '',
+    this.gender = '',
+    this.photoUrl = '',
+    this.preferredShiftId = '',
+    this.preferredShiftHint = '',
+    this.preferredRoomId = '',
+    this.preferredRoomName = '',
+    this.preferredSeatDocId = '',
+    this.preferredSeatNumber = '',
+  });
+
+  final String studentName;
+  final String phoneNumber;
+  final String fatherName;
+  final String address;
+  final String gender;
+  final String photoUrl;
+  final String preferredShiftId;
+  final String preferredShiftHint;
+  final String preferredRoomId;
+  final String preferredRoomName;
+  final String preferredSeatDocId;
+  final String preferredSeatNumber;
+}
+
 class AddStudentScreen extends StatefulWidget {
   final StudentModel? student;
+  final StudentAdmissionPrefill? prefill;
+  final bool returnCreatedStudentId;
 
-  const AddStudentScreen({super.key, this.student});
+  const AddStudentScreen({
+    super.key,
+    this.student,
+    this.prefill,
+    this.returnCreatedStudentId = false,
+  });
 
   @override
   State<AddStudentScreen> createState() => _AddStudentScreenState();
@@ -154,6 +191,43 @@ class _AddStudentScreenState extends State<AddStudentScreen> {
 
       setState(() {
         shiftDocs = docs;
+        if (selectedShiftId == null &&
+            !isEditMode &&
+            widget.prefill != null &&
+            (widget.prefill!.preferredShiftId.trim().isNotEmpty ||
+                widget.prefill!.preferredShiftHint.trim().isNotEmpty)) {
+          final prefShiftId = widget.prefill!.preferredShiftId.trim();
+          final hint = widget.prefill!.preferredShiftHint
+              .split(':')
+              .first
+              .trim()
+              .toLowerCase();
+          for (final candidate in docs) {
+            final cData = candidate.data();
+            final sName = (cData['shiftName'] ?? '').toString().trim();
+            if ((prefShiftId.isNotEmpty && candidate.id == prefShiftId) ||
+                sName.toLowerCase() == hint ||
+                (hint.isNotEmpty && sName.toLowerCase().contains(hint))) {
+              final defaults = ShiftFeeDefaults.fromMap(cData);
+              selectedShiftId = candidate.id;
+              selectedShiftName = sName;
+              selectedShiftStartTime = (cData['startTime'] ?? '').toString();
+              selectedShiftEndTime = (cData['endTime'] ?? '').toString();
+              selectedShiftDefaultMonthlyFee = defaults.monthlyFee;
+              selectedShiftDefaultBillingCycleDays = defaults.billingCycleDays;
+              if (defaults.monthlyFee != null &&
+                  feeAmountController.text.trim().isEmpty) {
+                feeAmountController.text =
+                    formatShiftFeeInput(defaults.monthlyFee!);
+              }
+              if (defaults.billingCycleDays != null) {
+                validityDaysController.text =
+                    defaults.billingCycleDays.toString();
+              }
+              break;
+            }
+          }
+        }
         for (final candidate in docs) {
           if (candidate.id != selectedShiftId) continue;
           final defaults = ShiftFeeDefaults.fromMap(candidate.data());
@@ -265,6 +339,32 @@ class _AddStudentScreenState extends State<AddStudentScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _loadExistingShiftForEdit(student.id);
       });
+    } else if (widget.prefill != null) {
+      final p = widget.prefill!;
+      studentNameController.text = p.studentName.trim();
+      phoneNumberController.text = p.phoneNumber.trim();
+      fatherNameController.text = p.fatherName.trim();
+      addressController.text = p.address.trim();
+      if (p.gender.trim() == 'Female' || p.gender.trim() == 'Male') {
+        selectedGender = p.gender.trim();
+      }
+      if (p.photoUrl.trim().isNotEmpty) {
+        uploadedPhotoUrl = p.photoUrl.trim();
+      }
+      if (p.preferredRoomId.trim().isNotEmpty) {
+        selectedRoomId = p.preferredRoomId.trim();
+        selectedRoomName = p.preferredRoomName.trim().isEmpty
+            ? null
+            : p.preferredRoomName.trim();
+      }
+      if (p.preferredSeatDocId.trim().isNotEmpty) {
+        selectedSeatDocId = p.preferredSeatDocId.trim();
+        final rLabel = p.preferredRoomName.trim();
+        final sLabel = p.preferredSeatNumber.trim();
+        seatIdController.text = rLabel.isNotEmpty && sLabel.isNotEmpty
+            ? '$rLabel - $sLabel'
+            : sLabel;
+      }
     }
   }
 
@@ -1260,6 +1360,8 @@ class _AddStudentScreenState extends State<AddStudentScreen> {
 
       if (isEditMode) {
         Navigator.pop(context, true);
+      } else if (widget.returnCreatedStudentId) {
+        Navigator.pop(context, studentDoc.id);
       } else {
         setState(resetForm);
       }

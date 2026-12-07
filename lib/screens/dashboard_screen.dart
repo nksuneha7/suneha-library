@@ -33,6 +33,7 @@ import 'login_screen.dart';
 import 'package:my123/screens/shifts/add_shift_screen.dart';
 import 'package:my123/screens/shifts/shift_screen.dart';
 import 'subscription/subscription_plan_screen.dart';
+import 'student_app_setup_screen.dart';
 import 'subscription_access_gate.dart';
 import 'support/help_support_screen.dart';
 import '../widgets/global_search_button.dart';
@@ -913,6 +914,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _drawerItem({
     required IconData icon,
     required String title,
+    String? subtitle,
     required Color color,
     required VoidCallback onTap,
   }) {
@@ -926,6 +928,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
         title,
         style: const TextStyle(fontWeight: FontWeight.w800),
       ),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle,
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: Color(0xff64748b),
+              ),
+            ),
     );
   }
 
@@ -1129,6 +1140,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     title: 'Library Profile',
                     color: const Color(0xff0ea5e9),
                     onTap: () => _openPage(const ProfileScreen()),
+                  ),
+                  _drawerItem(
+                    icon: Icons.phonelink_setup_rounded,
+                    title: 'Set Student App',
+                    subtitle: 'Student Profile, GPS & Nearby App Listing',
+                    color: const Color(0xff6d28d9),
+                    onTap: () => _openPage(const StudentAppSetupScreen()),
                   ),
                   _drawerItem(
                     icon: Icons.workspace_premium_rounded,

@@ -2,7 +2,7 @@ name: my123
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 1.0.14+14
+version: 1.0.15+15
 
 environment:
   sdk: ">=3.0.0 <4.0.0"
@@ -48,6 +48,7 @@ dependencies:
   in_app_purchase_android: 0.5.0
   excel: ^4.0.6
   share_plus: ^10.0.0
+  geolocator: ^12.0.0
 
 dev_dependencies:
   flutter_test:

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 
@@ -916,4 +917,127 @@ class AttendanceService {
       );
     }
   }
+
+  Future<StudentAppLinkStatus?> loadStudentAppLink(String studentId) async {
+    final cleanId = studentId.trim();
+    final ownerUid = currentOwnerUidOrNull;
+    if (cleanId.isEmpty || ownerUid == null || ownerUid.trim().isEmpty) {
+      return null;
+    }
+    try {
+      final snap = await _libraryDoc(ownerUid.trim())
+          .collection('student_app_links')
+          .doc(cleanId)
+          .get()
+          .timeout(_timeout);
+      if (!snap.exists || snap.data() == null) {
+        return const StudentAppLinkStatus.unlinked();
+      }
+      return StudentAppLinkStatus.fromMap(snap.data()!);
+    } on FirebaseException catch (e) {
+      throw Exception(
+        friendlyErrorMessage(
+          e,
+          fallback: 'Unable to check Student App link status.',
+        ),
+      );
+    }
+  }
+
+  Future<StudentLinkCodeResult> createStudentLinkCode(String studentId) async {
+    final cleanId = studentId.trim();
+    if (cleanId.isEmpty) {
+      throw Exception('Student ID is required.');
+    }
+    try {
+      final callable = FirebaseFunctions.instance.httpsCallable(
+        'createStudentLinkCode',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+      );
+      final response = await callable.call(<String, dynamic>{
+        'studentId': cleanId,
+      });
+      final map = Map<String, dynamic>.from(response.data as Map);
+      return StudentLinkCodeResult(
+        code: (map['code'] ?? '').toString().trim(),
+        expiresAtMs: AttendanceDateUtils.readInt(map['expiresAtMs']),
+      );
+    } on FirebaseFunctionsException catch (e) {
+      throw Exception(
+        e.message?.trim().isNotEmpty == true
+            ? e.message!.trim()
+            : 'Could not generate link code.',
+      );
+    } catch (e) {
+      throw Exception(
+        friendlyErrorMessage(e, fallback: 'Could not generate link code.'),
+      );
+    }
+  }
+
+  Future<void> unlinkStudentApp(String studentId) async {
+    final cleanId = studentId.trim();
+    if (cleanId.isEmpty) return;
+    try {
+      final callable = FirebaseFunctions.instance.httpsCallable(
+        'unlinkStudentLibrary',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+      );
+      await callable.call(<String, dynamic>{'studentId': cleanId});
+    } on FirebaseFunctionsException catch (e) {
+      throw Exception(
+        e.message?.trim().isNotEmpty == true
+            ? e.message!.trim()
+            : 'Could not unlink Student App.',
+      );
+    } catch (e) {
+      throw Exception(
+        friendlyErrorMessage(e, fallback: 'Could not unlink Student App.'),
+      );
+    }
+  }
+}
+
+class StudentAppLinkStatus {
+  const StudentAppLinkStatus({
+    required this.isLinked,
+    this.studentAuthUid = '',
+    this.globalStudentCode = '',
+    this.studentEmail = '',
+    this.linkedAt,
+  });
+
+  const StudentAppLinkStatus.unlinked()
+      : isLinked = false,
+        studentAuthUid = '',
+        globalStudentCode = '',
+        studentEmail = '',
+        linkedAt = null;
+
+  final bool isLinked;
+  final String studentAuthUid;
+  final String globalStudentCode;
+  final String studentEmail;
+  final DateTime? linkedAt;
+
+  factory StudentAppLinkStatus.fromMap(Map<String, dynamic> map) {
+    final authUid = (map['studentAuthUid'] ?? '').toString().trim();
+    return StudentAppLinkStatus(
+      isLinked: authUid.isNotEmpty,
+      studentAuthUid: authUid,
+      globalStudentCode: (map['globalStudentCode'] ?? '').toString().trim(),
+      studentEmail: (map['studentEmail'] ?? '').toString().trim(),
+      linkedAt: AttendanceDateUtils.parseTimestamp(map['linkedAt']),
+    );
+  }
+}
+
+class StudentLinkCodeResult {
+  const StudentLinkCodeResult({
+    required this.code,
+    required this.expiresAtMs,
+  });
+
+  final String code;
+  final int expiresAtMs;
 }

@@ -3,7 +3,49 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function isOwner(uid) {
-      return request.auth != null && request.auth.uid == uid;
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.get('role', '') != 'student'
+        && !exists(/databases/$(database)/documents/student_profiles/$(uid));
+    }
+
+    function isStudentUser(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && !exists(/databases/$(database)/documents/users/$(uid))
+        && !exists(/databases/$(database)/documents/super_admins/$(uid))
+        && request.auth.token.get('role', '') != 'owner'
+        && request.auth.token.get('role', '') != 'super_admin';
+    }
+
+    function isStudentProfileEditableFieldsOnly() {
+      return request.resource.data.diff(resource.data)
+        .affectedKeys()
+        .hasOnly([
+          'displayName',
+          'photoUrl',
+          'phone',
+          'studyType',
+          'studyPreference',
+          'fcmToken',
+          'updatedAt'
+        ]);
+    }
+
+    function studentProfileProtectedFieldsUnchanged() {
+      return !request.resource.data.diff(resource.data)
+        .affectedKeys()
+        .hasAny([
+          'studentUid',
+          'globalStudentCode',
+          'role',
+          'linkedLibraryOwnerUid',
+          'linkedLibraryCode',
+          'linkedLibraryStudentDocId',
+          'linkedLibraryStudentCode',
+          'verifiedDeviceIds',
+          'createdAt'
+        ]);
     }
 
     function isAccountNotBlocked(uid) {
@@ -916,6 +958,16 @@ service cloud.firestore {
           allow delete: if false;
         }
 
+        match /student_app_links/{studentId} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create, update, delete: if false;
+        }
+
+        match /student_app_config/{docId} {
+          allow read: if isUnblockedOwner(uid) || isSuperAdmin();
+          allow create, update, delete: if false;
+        }
+
         match /{subCollection}/{docId} {
           allow read: if isUnblockedOwner(uid) || isSuperAdmin();
 
@@ -938,7 +990,9 @@ service cloud.firestore {
                 'student_search_index',
                 'attendance_records',
                 'attendance_daily_summary',
-                'attendance_settings'
+                'attendance_settings',
+                'student_app_links',
+                'student_app_config'
 
               ])
             && isUnblockedOwner(uid)
@@ -960,7 +1014,9 @@ service cloud.firestore {
                 'student_search_index',
                 'attendance_records',
                 'attendance_daily_summary',
-                'attendance_settings'
+                'attendance_settings',
+                'student_app_links',
+                'student_app_config'
               ])
             && isUnblockedOwner(uid)
             && hasActiveSubscription(uid)
@@ -998,6 +1054,56 @@ service cloud.firestore {
 
     match /auth_phone_login_rate_limits/{docId} {
       allow read, write: if false;
+    }
+
+    match /system_counters/{docId} {
+      allow read, write: if false;
+    }
+
+    match /student_link_codes/{code} {
+      allow read, write: if false;
+    }
+
+    match /student_profiles/{studentUid} {
+      allow read: if isStudentUser(studentUid);
+      allow create: if false;
+      allow update: if isStudentUser(studentUid)
+        && isStudentProfileEditableFieldsOnly()
+        && studentProfileProtectedFieldsUnchanged();
+      allow delete: if false;
+
+      match /{subCol}/{docId} {
+        allow read, write: if isStudentUser(studentUid)
+          && subCol in [
+            'study_meta',
+            'targets',
+            'tasks',
+            'tests',
+            'syllabus',
+            'sessions',
+            'goal_history'
+          ];
+      }
+    }
+
+    match /public_libraries/{publicId} {
+      allow read: if resource.data.isPublished == true
+        && resource.data.get('searchVisible', true) == true;
+      allow write: if false;
+    }
+
+    match /public_library_owners/{publicId} {
+      allow read, write: if false;
+    }
+
+    match /library_join_requests/{requestId} {
+      allow read: if request.auth != null
+        && (
+          resource.data.ownerUid == request.auth.uid
+          || resource.data.studentUid == request.auth.uid
+          || isSuperAdmin()
+        );
+      allow write: if false;
     }
 
     match /{document=**} {

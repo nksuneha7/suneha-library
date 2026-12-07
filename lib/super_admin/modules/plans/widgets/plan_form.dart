@@ -65,6 +65,7 @@ class _PlanFormState extends State<PlanForm> {
     'webAccess',
     'backup',
     'customBranding',
+    'studentApp',
   ];
 
   @override
@@ -589,18 +590,41 @@ class _PlanFormState extends State<PlanForm> {
                       _SectionCard(
                         title: 'Feature Access',
                         icon: Icons.checklist_rounded,
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            for (final entry in _features.entries)
-                              PlanFeatureChip(
-                                label: entry.key,
-                                enabled: entry.value,
-                                onChanged: (value) {
-                                  setState(() => _features[entry.key] = value);
-                                },
-                              ),
+                            _SwitchRow(
+                              title: 'Suneha Student App Access',
+                              subtitle:
+                                  'Owners on this plan can publish library details, location search & join requests.',
+                              value: _features['studentApp'] == true ||
+                                  _features['sunehaStudentApp'] == true,
+                              onChanged: (value) {
+                                setState(() {
+                                  _features['studentApp'] = value;
+                                  if (_features.containsKey('sunehaStudentApp')) {
+                                    _features['sunehaStudentApp'] = value;
+                                  }
+                                });
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final entry in _features.entries)
+                                  if (entry.key != 'studentApp')
+                                    PlanFeatureChip(
+                                      label: entry.key,
+                                      enabled: entry.value,
+                                      onChanged: (value) {
+                                        setState(
+                                            () => _features[entry.key] = value);
+                                      },
+                                    ),
+                              ],
+                            ),
                           ],
                         ),
                       ),
@@ -710,6 +734,11 @@ class _PlanFormState extends State<PlanForm> {
                                   'maxFeePaymentsPerMonth',
                                   _maxFeePaymentsController,
                                 ),
+                                'Student App': (_features['studentApp'] ==
+                                            true ||
+                                        _features['sunehaStudentApp'] == true)
+                                    ? 'Included'
+                                    : 'Off',
                               },
                             ),
                           ],

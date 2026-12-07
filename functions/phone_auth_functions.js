@@ -6,6 +6,10 @@ const {FieldValue, Timestamp, getFirestore} = require("firebase-admin/firestore"
 const {defineBoolean, defineString} = require("firebase-functions/params");
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {assertOwnerNotBlocked} = require("./owner_account_guard");
+const {
+  assertNotStudentAccountClaims,
+  assertNotStudentProfileDocument,
+} = require("./student_account_guard");
 
 const db = getFirestore();
 const auth = getAuth();
@@ -148,6 +152,7 @@ async function reservePhoneAlias(firestore, ownerUid, phone) {
   }
   const hash = phoneHash(canonicalPhone);
   await firestore.runTransaction(async (transaction) => {
+    await assertNotStudentProfileDocument(firestore, ownerUid, transaction);
     const ref = firestore.collection(INDEX_COLLECTION).doc(hash);
     const assignmentRef = firestore.collection(ASSIGNMENT_COLLECTION).doc(ownerUid);
     const ownerRef = firestore.collection("users").doc(ownerUid);
@@ -216,12 +221,15 @@ exports.loginOwnerWithPhonePassword = onCall(
 
 function createReserveOwnerPhoneLoginHandler(dependencies) {
   const firestore = dependencies.firestore;
+  const firebaseAuth = dependencies.firebaseAuth;
   const assertNotBlocked = dependencies.assertNotBlocked;
   return async (request) => {
     const ownerUid = request.auth && request.auth.uid;
     if (!ownerUid) {
       throw new HttpsError("unauthenticated", "Please log in to continue.");
     }
+    await assertNotStudentAccountClaims({firebaseAuth, request, uid: ownerUid});
+    await assertNotStudentProfileDocument(firestore, ownerUid);
     await assertNotBlocked(firestore, ownerUid);
     return reservePhoneAlias(
         firestore,
@@ -233,15 +241,19 @@ function createReserveOwnerPhoneLoginHandler(dependencies) {
 
 exports.reserveOwnerPhoneLogin = onCall(createReserveOwnerPhoneLoginHandler({
   firestore: db,
+  firebaseAuth: auth,
   assertNotBlocked: assertOwnerNotBlocked,
 }));
 
 function createUpdateOwnerLoginPhoneHandler(dependencies) {
   const firestore = dependencies.firestore;
+  const firebaseAuth = dependencies.firebaseAuth;
   const assertNotBlocked = dependencies.assertNotBlocked;
   return async (request) => {
     const ownerUid = request.auth && request.auth.uid;
     if (!ownerUid) throw new HttpsError("unauthenticated", "Please log in to continue.");
+    await assertNotStudentAccountClaims({firebaseAuth, request, uid: ownerUid});
+    await assertNotStudentProfileDocument(firestore, ownerUid);
     await assertNotBlocked(firestore, ownerUid);
     const canonicalPhone = normalizePhone(request.data && request.data.phone);
     const displayPhone = typeof (request.data && request.data.phone) === "string" ?
@@ -257,6 +269,7 @@ function createUpdateOwnerLoginPhoneHandler(dependencies) {
     const libraryRef = ownerRef.collection("libraries").doc("default_library");
     const subscriptionRef = ownerRef.collection("subscription").doc("current");
     await firestore.runTransaction(async (transaction) => {
+      await assertNotStudentProfileDocument(firestore, ownerUid, transaction);
       const ownerSnapshot = await transaction.get(ownerRef);
       const profileSnapshot = await transaction.get(profileRef);
       const librarySnapshot = await transaction.get(libraryRef);

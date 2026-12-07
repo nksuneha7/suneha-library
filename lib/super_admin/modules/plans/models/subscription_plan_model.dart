@@ -144,6 +144,7 @@ class SubscriptionPlanModel {
         'webAccess': false,
         'backup': false,
         'customBranding': false,
+        'studentApp': false,
       },
       createdAt: null,
       updatedAt: null,
@@ -374,6 +375,11 @@ class SubscriptionPlanModel {
   }
 
   bool get isTrialPlan => planType == trialType || isFirstFreePlan;
+
+  bool get includesStudentApp =>
+      features['studentApp'] == true ||
+      features['sunehaStudentApp'] == true ||
+      features['studentAppListing'] == true;
 
   String limitLabel(int value) => value <= 0 ? 'Unlimited' : value.toString();
 }
