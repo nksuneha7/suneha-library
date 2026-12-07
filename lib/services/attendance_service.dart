@@ -76,14 +76,10 @@ class AttendanceService {
     String ownerUid,
     String dateKey,
   ) =>
-      _libraryDoc(ownerUid)
-          .collection('attendance_daily_summary')
-          .doc(dateKey);
+      _libraryDoc(ownerUid).collection('attendance_daily_summary').doc(dateKey);
 
   DocumentReference<Map<String, dynamic>> _settingsDoc(String ownerUid) =>
-      _libraryDoc(ownerUid)
-          .collection('attendance_settings')
-          .doc('config');
+      _libraryDoc(ownerUid).collection('attendance_settings').doc('config');
 
   Future<({DateTime istToday, DateTime nowUtc, bool isVerified})>
       resolveIstToday({bool requireFreshForWrite = false}) async {
@@ -168,9 +164,8 @@ class AttendanceService {
         activeStudentIds.add(student.id);
       }
       students.sort((a, b) {
-        final byName = a.studentName
-            .toLowerCase()
-            .compareTo(b.studentName.toLowerCase());
+        final byName =
+            a.studentName.toLowerCase().compareTo(b.studentName.toLowerCase());
         if (byName != 0) return byName;
         return a.studentCode.compareTo(b.studentCode);
       });
@@ -180,7 +175,8 @@ class AttendanceService {
       for (final doc in shiftSnap.docs) {
         final data = doc.data();
         if (data['isActive'] == false) continue;
-        final name = (data['shiftName'] ?? data['name'] ?? '').toString().trim();
+        final name =
+            (data['shiftName'] ?? data['name'] ?? '').toString().trim();
         if (name.isEmpty) continue;
         final start = (data['startTime'] ?? '').toString().trim();
         final end = (data['endTime'] ?? '').toString().trim();
@@ -191,7 +187,8 @@ class AttendanceService {
             id: doc.id,
             shiftKey: sKey,
             name: name,
-            timeLabel: start.isNotEmpty && end.isNotEmpty ? '$start - $end' : '',
+            timeLabel:
+                start.isNotEmpty && end.isNotEmpty ? '$start - $end' : '',
           ),
         );
       }
@@ -753,8 +750,8 @@ class AttendanceService {
         final end = math.min(i + chunkSize, students.length);
         final chunk = students.sublist(i, end);
 
-        final markedInChunk = await SafeFirestoreWriteService.instance
-            .runGuardedTransaction<int>(
+        final markedInChunk =
+            await SafeFirestoreWriteService.instance.runGuardedTransaction<int>(
           _firestore,
           (transaction) async {
             final recordRefs = chunk.map((st) {
@@ -996,6 +993,34 @@ class AttendanceService {
       );
     }
   }
+
+  Future<void> resetStudentDeviceLock(String studentId) async {
+    final cleanId = studentId.trim();
+    if (cleanId.isEmpty) return;
+    try {
+      final callable = FirebaseFunctions.instance.httpsCallable(
+        'manageStudentAppDirectory',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+      );
+      await callable.call(<String, dynamic>{
+        'action': 'resetStudentDevice',
+        'studentId': cleanId,
+      });
+    } on FirebaseFunctionsException catch (e) {
+      throw Exception(
+        e.message?.trim().isNotEmpty == true
+            ? e.message!.trim()
+            : 'Could not reset student device lock.',
+      );
+    } catch (e) {
+      throw Exception(
+        friendlyErrorMessage(
+          e,
+          fallback: 'Could not reset student device lock.',
+        ),
+      );
+    }
+  }
 }
 
 class StudentAppLinkStatus {
@@ -1005,6 +1030,9 @@ class StudentAppLinkStatus {
     this.globalStudentCode = '',
     this.studentEmail = '',
     this.linkedAt,
+    this.hasBoundDevice = false,
+    this.boundDeviceLabel = '',
+    this.deviceBoundAt,
   });
 
   const StudentAppLinkStatus.unlinked()
@@ -1012,22 +1040,33 @@ class StudentAppLinkStatus {
         studentAuthUid = '',
         globalStudentCode = '',
         studentEmail = '',
-        linkedAt = null;
+        linkedAt = null,
+        hasBoundDevice = false,
+        boundDeviceLabel = '',
+        deviceBoundAt = null;
 
   final bool isLinked;
   final String studentAuthUid;
   final String globalStudentCode;
   final String studentEmail;
   final DateTime? linkedAt;
+  final bool hasBoundDevice;
+  final String boundDeviceLabel;
+  final DateTime? deviceBoundAt;
 
   factory StudentAppLinkStatus.fromMap(Map<String, dynamic> map) {
     final authUid = (map['studentAuthUid'] ?? '').toString().trim();
+    final deviceHash = (map['boundDeviceIdHash'] ?? '').toString().trim();
+    final deviceLabel = (map['boundDeviceLabel'] ?? '').toString().trim();
     return StudentAppLinkStatus(
       isLinked: authUid.isNotEmpty,
       studentAuthUid: authUid,
       globalStudentCode: (map['globalStudentCode'] ?? '').toString().trim(),
       studentEmail: (map['studentEmail'] ?? '').toString().trim(),
       linkedAt: AttendanceDateUtils.parseTimestamp(map['linkedAt']),
+      hasBoundDevice: deviceHash.isNotEmpty || deviceLabel.isNotEmpty,
+      boundDeviceLabel: deviceLabel,
+      deviceBoundAt: AttendanceDateUtils.parseTimestamp(map['deviceBoundAt']),
     );
   }
 }

@@ -500,8 +500,7 @@ class AttendanceRecordModel {
       shiftKey: shiftKey,
       studentId: student.id,
     );
-    final monthKey =
-        dateKey.length >= 7 ? dateKey.substring(0, 7) : dateKey;
+    final monthKey = dateKey.length >= 7 ? dateKey.substring(0, 7) : dateKey;
     return AttendanceRecordModel(
       id: recordId,
       ownerUid: ownerUid,
@@ -588,9 +587,8 @@ class AttendanceRecordModel {
   }
 
   Map<String, dynamic> toCreateMap({bool useServerTimestamps = true}) {
-    final ts = useServerTimestamps
-        ? FieldValue.serverTimestamp()
-        : Timestamp.now();
+    final ts =
+        useServerTimestamps ? FieldValue.serverTimestamp() : Timestamp.now();
     return <String, dynamic>{
       'ownerUid': ownerUid,
       'libraryId': libraryId,
@@ -626,9 +624,8 @@ class AttendanceRecordModel {
   /// Update payload preserves immutable protected fields (`ownerUid`, `libraryId`,
   /// `createdAt`, `studentId`, `shiftKey`, `dateKey`, `monthKey`).
   Map<String, dynamic> toUpdateMap({bool useServerTimestamps = true}) {
-    final ts = useServerTimestamps
-        ? FieldValue.serverTimestamp()
-        : Timestamp.now();
+    final ts =
+        useServerTimestamps ? FieldValue.serverTimestamp() : Timestamp.now();
     return <String, dynamic>{
       'studentCode': studentCode,
       'studentName': studentName,
@@ -689,8 +686,7 @@ class AttendanceDailySummaryModel {
     required String libraryId,
     required String dateKey,
   }) {
-    final monthKey =
-        dateKey.length >= 7 ? dateKey.substring(0, 7) : dateKey;
+    final monthKey = dateKey.length >= 7 ? dateKey.substring(0, 7) : dateKey;
     return AttendanceDailySummaryModel(
       ownerUid: ownerUid,
       libraryId: libraryId,
@@ -709,9 +705,7 @@ class AttendanceDailySummaryModel {
     final monthKeyRaw = (map['monthKey'] ?? '').toString().trim();
     final resolvedMonthKey = monthKeyRaw.isNotEmpty
         ? monthKeyRaw
-        : (resolvedDateKey.length >= 7
-            ? resolvedDateKey.substring(0, 7)
-            : '');
+        : (resolvedDateKey.length >= 7 ? resolvedDateKey.substring(0, 7) : '');
 
     final rawByShift = map['byShift'];
     final parsedByShift = <String, Map<String, int>>{};
@@ -738,7 +732,8 @@ class AttendanceDailySummaryModel {
       libraryId: (map['libraryId'] ?? fallbackLibraryId).toString().trim(),
       dateKey: resolvedDateKey,
       monthKey: resolvedMonthKey,
-      presentCount: math.max(0, AttendanceDateUtils.readInt(map['presentCount'])),
+      presentCount:
+          math.max(0, AttendanceDateUtils.readInt(map['presentCount'])),
       absentCount: math.max(0, AttendanceDateUtils.readInt(map['absentCount'])),
       lateCount: math.max(0, AttendanceDateUtils.readInt(map['lateCount'])),
       leaveCount: math.max(0, AttendanceDateUtils.readInt(map['leaveCount'])),
@@ -835,9 +830,8 @@ class AttendanceDailySummaryModel {
   }
 
   Map<String, dynamic> toCreateMap({bool useServerTimestamps = true}) {
-    final ts = useServerTimestamps
-        ? FieldValue.serverTimestamp()
-        : Timestamp.now();
+    final ts =
+        useServerTimestamps ? FieldValue.serverTimestamp() : Timestamp.now();
     return <String, dynamic>{
       'ownerUid': ownerUid,
       'libraryId': libraryId,
@@ -849,9 +843,8 @@ class AttendanceDailySummaryModel {
   }
 
   Map<String, dynamic> toUpdateMap({bool useServerTimestamps = true}) {
-    final ts = useServerTimestamps
-        ? FieldValue.serverTimestamp()
-        : Timestamp.now();
+    final ts =
+        useServerTimestamps ? FieldValue.serverTimestamp() : Timestamp.now();
     return <String, dynamic>{
       'presentCount': math.max(0, presentCount),
       'absentCount': math.max(0, absentCount),
@@ -876,6 +869,7 @@ class AttendanceSettingsModel {
     this.allowedRadiusMeters = 100,
     this.minCheckoutGapMinutes = 10,
     this.allowMultipleSessionsPerDay = true,
+    this.requireSingleDeviceLock = true,
     this.libraryLat,
     this.libraryLng,
   });
@@ -888,6 +882,7 @@ class AttendanceSettingsModel {
   final int allowedRadiusMeters;
   final int minCheckoutGapMinutes;
   final bool allowMultipleSessionsPerDay;
+  final bool requireSingleDeviceLock;
   final double? libraryLat;
   final double? libraryLng;
 
@@ -913,6 +908,7 @@ class AttendanceSettingsModel {
     int? allowedRadiusMeters,
     int? minCheckoutGapMinutes,
     bool? allowMultipleSessionsPerDay,
+    bool? requireSingleDeviceLock,
     double? libraryLat,
     double? libraryLng,
     bool clearLocation = false,
@@ -928,14 +924,15 @@ class AttendanceSettingsModel {
           minCheckoutGapMinutes ?? this.minCheckoutGapMinutes,
       allowMultipleSessionsPerDay:
           allowMultipleSessionsPerDay ?? this.allowMultipleSessionsPerDay,
+      requireSingleDeviceLock:
+          requireSingleDeviceLock ?? this.requireSingleDeviceLock,
       libraryLat: clearLocation ? null : (libraryLat ?? this.libraryLat),
       libraryLng: clearLocation ? null : (libraryLng ?? this.libraryLng),
     );
   }
 
   static String generateSecureSecret({int length = 24}) {
-    const chars =
-        'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
     final random = math.Random.secure();
     return List<String>.generate(
       length,
@@ -956,6 +953,7 @@ class AttendanceSettingsModel {
       allowedRadiusMeters: 100,
       minCheckoutGapMinutes: 10,
       allowMultipleSessionsPerDay: true,
+      requireSingleDeviceLock: true,
     );
   }
 
@@ -982,19 +980,20 @@ class AttendanceSettingsModel {
         0,
         AttendanceDateUtils.readInt(map['minCheckoutGapMinutes'], fallback: 10),
       ),
-      allowMultipleSessionsPerDay:
-          map['allowMultipleSessionsPerDay'] is bool
-              ? map['allowMultipleSessionsPerDay'] as bool
-              : true,
+      allowMultipleSessionsPerDay: map['allowMultipleSessionsPerDay'] is bool
+          ? map['allowMultipleSessionsPerDay'] as bool
+          : true,
+      requireSingleDeviceLock: map['requireSingleDeviceLock'] is bool
+          ? map['requireSingleDeviceLock'] as bool
+          : true,
       libraryLat: AttendanceDateUtils.readDoubleOrNull(map['libraryLat']),
       libraryLng: AttendanceDateUtils.readDoubleOrNull(map['libraryLng']),
     );
   }
 
   Map<String, dynamic> toCreateMap({bool useServerTimestamps = true}) {
-    final ts = useServerTimestamps
-        ? FieldValue.serverTimestamp()
-        : Timestamp.now();
+    final ts =
+        useServerTimestamps ? FieldValue.serverTimestamp() : Timestamp.now();
     return <String, dynamic>{
       'ownerUid': ownerUid,
       'libraryId': libraryId,
@@ -1004,9 +1003,8 @@ class AttendanceSettingsModel {
   }
 
   Map<String, dynamic> toUpdateMap({bool useServerTimestamps = true}) {
-    final ts = useServerTimestamps
-        ? FieldValue.serverTimestamp()
-        : Timestamp.now();
+    final ts =
+        useServerTimestamps ? FieldValue.serverTimestamp() : Timestamp.now();
     return <String, dynamic>{
       'qrSecret': qrSecret,
       'qrVersion': math.max(1, qrVersion),
@@ -1014,6 +1012,7 @@ class AttendanceSettingsModel {
       'allowedRadiusMeters': math.max(20, allowedRadiusMeters),
       'minCheckoutGapMinutes': math.max(0, minCheckoutGapMinutes),
       'allowMultipleSessionsPerDay': allowMultipleSessionsPerDay,
+      'requireSingleDeviceLock': requireSingleDeviceLock,
       'libraryLat': libraryLat,
       'libraryLng': libraryLng,
       'updatedAt': ts,

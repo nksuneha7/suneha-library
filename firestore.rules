@@ -673,6 +673,7 @@ service cloud.firestore {
         && data.minCheckoutGapMinutes is int
         && data.minCheckoutGapMinutes >= 0
         && data.allowMultipleSessionsPerDay is bool
+        && (!('requireSingleDeviceLock' in data) || data.requireSingleDeviceLock is bool)
         && data.createdAt == request.time
         && data.updatedAt == request.time;
     }
@@ -691,6 +692,7 @@ service cloud.firestore {
         && data.minCheckoutGapMinutes is int
         && data.minCheckoutGapMinutes >= 0
         && data.allowMultipleSessionsPerDay is bool
+        && (!('requireSingleDeviceLock' in data) || data.requireSingleDeviceLock is bool)
         && data.updatedAt == request.time;
     }
 
@@ -1061,6 +1063,14 @@ service cloud.firestore {
     }
 
     match /student_link_codes/{code} {
+      allow read, write: if false;
+    }
+
+    match /student_link_rate_limits/{studentUid} {
+      allow read, write: if false;
+    }
+
+    match /student_claim_rate_limits/{studentUid} {
       allow read, write: if false;
     }
 

@@ -244,12 +244,16 @@ test("links student via 6-digit code, enforces cooldown, checks in and checks ou
       {code: "failed-precondition"},
   );
 
-  // 1st QR Scan -> Check-In
+  // 1st QR Scan -> Check-In (also Trust-On-First-Use binds this primary phone)
   const qrPayload =
     "suneha://attendance?lib=owner_1&lid=default_library&v=1&k=SecretKey987654&m=printed_simple";
   const checkInRes = await scanQr({
     auth: {uid: "student_1", token: {}},
-    data: {qrData: qrPayload},
+    data: {
+      qrData: qrPayload,
+      deviceId: "android_device_primary_01",
+      deviceLabel: "Samsung M34",
+    },
   });
   assert.equal(checkInRes.action, "checked_in");
   assert.equal(checkInRes.dateKey, "2026-12-03");
@@ -265,7 +269,14 @@ test("links student via 6-digit code, enforces cooldown, checks in and checks ou
   // Immediate rescan within 10m cooldown blocked cleanly
   currentMs += 2 * 60 * 1000;
   await assert.rejects(
-      scanQr({auth: {uid: "student_1", token: {}}, data: {qrData: qrPayload}}),
+      scanQr({
+        auth: {uid: "student_1", token: {}},
+        data: {
+          qrData: qrPayload,
+          deviceId: "android_device_primary_01",
+          deviceLabel: "Samsung M34",
+        },
+      }),
       {code: "failed-precondition"},
   );
 
@@ -273,7 +284,11 @@ test("links student via 6-digit code, enforces cooldown, checks in and checks ou
   currentMs += 133 * 60 * 1000;
   const checkOutRes = await scanQr({
     auth: {uid: "student_1", token: {}},
-    data: {qrData: qrPayload},
+    data: {
+      qrData: qrPayload,
+      deviceId: "android_device_primary_01",
+      deviceLabel: "Samsung M34",
+    },
   });
   assert.equal(checkOutRes.action, "checked_out");
   assert.equal(checkOutRes.record.checkState, "checked_out");
@@ -349,7 +364,13 @@ test("enforces printed_gps radius check when library enables GPS verification", 
   await assert.rejects(
       scanQr({
         auth: {uid: "student_1", token: {}},
-        data: {qrData: qrPayload, lat: 28.6280, lng: 77.2090},
+        data: {
+          qrData: qrPayload,
+          lat: 28.6280,
+          lng: 77.2090,
+          deviceId: "android_device_gps_01",
+          deviceLabel: "Redmi Note 13",
+        },
       }),
       {code: "permission-denied"},
   );
@@ -357,7 +378,13 @@ test("enforces printed_gps radius check when library enables GPS verification", 
   // Inside 100m radius succeeds
   const ok = await scanQr({
     auth: {uid: "student_1", token: {}},
-    data: {qrData: qrPayload, lat: 28.6140, lng: 77.2091},
+    data: {
+      qrData: qrPayload,
+      lat: 28.6140,
+      lng: 77.2091,
+      deviceId: "android_device_gps_01",
+      deviceLabel: "Redmi Note 13",
+    },
   });
   assert.equal(ok.action, "checked_in");
 });
@@ -897,4 +924,459 @@ test("exposes shifts, rooms, schedule-aware vacant seats, exact prices, and stud
   });
   const savedStu = store.read("users/owner_inv/libraries/default_library/students/stu_9");
   assert.equal(savedStu.photoUrl, ownerReqs.requests[0].studentPhotoUrl);
+});
+
+test("enforces single-phone device lock against proxy logins and supports owner device reset", async () => {
+  const nowMs = Date.UTC(2026, 11, 7, 4, 0, 0);
+  const store = wrapStoreWithQueries(new MemoryStore());
+  const auth = makeAuthDouble();
+  seedActiveOwnerLibrary(store, "owner_dev", nowMs);
+
+  store.seed("student_profiles/stu_auth_dev", {
+    studentUid: "stu_auth_dev",
+    globalStudentCode: "SNH-0010",
+    email: "dev@student.test",
+    displayName: "Amit Kumar",
+    role: "student",
+    linkedLibraryOwnerUid: "owner_dev",
+    linkedLibraryStudentDocId: "stu_1",
+  });
+  store.seed("users/owner_dev/libraries/default_library/student_app_links/stu_1", {
+    studentAuthUid: "stu_auth_dev",
+    globalStudentCode: "SNH-0010",
+    studentEmail: "dev@student.test",
+  });
+
+  const scanQr = createScanLibraryAttendanceQrHandler({
+    firestore: store,
+    now: () => nowMs,
+  });
+  const getDashboard = createGetStudentLibraryDashboardHandler({
+    firestore: store,
+    now: () => nowMs,
+  });
+  const manageDir = createManageStudentAppDirectoryHandler({
+    firestore: store,
+    firebaseAuth: auth,
+    assertNotBlocked: async () => {},
+    now: () => nowMs,
+  });
+
+  const qrPayload =
+    "suneha://attendance?lib=owner_dev&lid=default_library&v=1&k=SecretKey987654&m=printed_simple";
+
+  // 0. Missing deviceId rejected when single-phone lock is enabled (default)
+  await assert.rejects(
+      scanQr({
+        auth: {uid: "stu_auth_dev", token: {role: "student"}},
+        data: {qrData: qrPayload},
+      }),
+      {code: "failed-precondition"},
+  );
+
+  // 1. First valid phone binds automatically on first QR scan
+  const firstScan = await scanQr({
+    auth: {uid: "stu_auth_dev", token: {role: "student"}},
+    data: {
+      qrData: qrPayload,
+      deviceId: "android_primary_phone_9988aabb",
+      deviceLabel: "Vivo V29",
+    },
+  });
+  assert.equal(firstScan.action, "checked_in");
+
+  const dashSame = await getDashboard({
+    auth: {uid: "stu_auth_dev", token: {role: "student"}},
+    data: {deviceId: "android_primary_phone_9988aabb"},
+  });
+  assert.equal(dashSame.scanPolicy.requireSingleDeviceLock, true);
+  assert.equal(dashSame.scanPolicy.deviceBound, true);
+  assert.equal(dashSame.scanPolicy.isCurrentDeviceAuthorized, true);
+  assert.ok(dashSame.scanPolicy.boundDeviceLabel.includes("Vivo V29"));
+
+  // 2. Friend logs into same student account on a different phone -> dashboard flags + scan blocked!
+  const dashProxy = await getDashboard({
+    auth: {uid: "stu_auth_dev", token: {role: "student"}},
+    data: {deviceId: "android_friend_phone_1122ccdd"},
+  });
+  assert.equal(dashProxy.scanPolicy.isCurrentDeviceAuthorized, false);
+
+  await assert.rejects(
+      scanQr({
+        auth: {uid: "stu_auth_dev", token: {role: "student"}},
+        data: {
+          qrData: qrPayload,
+          deviceId: "android_friend_phone_1122ccdd",
+          deviceLabel: "Oppo Reno",
+        },
+      }),
+      {code: "permission-denied"},
+  );
+
+  // 3. Owner resets bound device -> student's new phone binds on next scan!
+  const resetRes = await manageDir({
+    auth: {uid: "owner_dev", token: {}},
+    data: {action: "resetStudentDevice", studentId: "stu_1"},
+  });
+  assert.equal(resetRes.reset, true);
+
+  const dashAfterReset = await getDashboard({
+    auth: {uid: "stu_auth_dev", token: {role: "student"}},
+    data: {deviceId: "android_new_phone_5566eeff"},
+  });
+  assert.equal(dashAfterReset.scanPolicy.deviceBound, false);
+  assert.equal(dashAfterReset.scanPolicy.isCurrentDeviceAuthorized, true);
+});
+
+test("submitSeatClaimRequest verifies server-only matches without leaking data, auto-binds device on approval, and rate-limits spam", async () => {
+  const nowMs = Date.UTC(2026, 11, 7, 8, 0, 0);
+  const store = wrapStoreWithQueries(new MemoryStore());
+  const auth = makeAuthDouble();
+  seedActiveOwnerLibrary(store, "owner_claim", nowMs);
+  store.seed("users/owner_claim/libraries/default_library/students/stu_1", {
+    studentCode: "STD-0001",
+    studentName: "Rahul Kumar",
+    phoneNumber: "9876543210",
+    roomName: "Hall A",
+    seatId: "A-04",
+    shiftName: "Morning",
+    isDeleted: false,
+  });
+
+  store.seed("student_profiles/claim_stu_1", {
+    studentUid: "claim_stu_1",
+    globalStudentCode: "SNH-0050",
+    email: "claim1@student.test",
+    displayName: "Rahul Kumar",
+    role: "student",
+  });
+  store.seed("student_profiles/claim_stu_spam", {
+    studentUid: "claim_stu_spam",
+    globalStudentCode: "SNH-0051",
+    email: "spam@student.test",
+    displayName: "Spam Tester",
+    role: "student",
+  });
+
+  const manageDir = createManageStudentAppDirectoryHandler({
+    firestore: store,
+    firebaseAuth: auth,
+    assertNotBlocked: async () => {},
+    now: () => nowMs,
+  });
+  const studentDir = createStudentLibraryDirectoryHandler({
+    firestore: store,
+    now: () => nowMs,
+  });
+  const scanQr = createScanLibraryAttendanceQrHandler({
+    firestore: store,
+    now: () => nowMs,
+  });
+
+  await manageDir({
+    auth: {uid: "owner_claim", token: {}},
+    data: {
+      action: "saveListing",
+      isPublished: true,
+      name: "Suneha Claim Hub",
+      city: "Jaipur",
+    },
+  });
+  const publicId = derivePublicLibraryId("owner_claim");
+
+  // Untrusted external photo URL rejected on submitJoinRequest
+  await assert.rejects(
+      studentDir({
+        auth: {uid: "claim_stu_1", token: {role: "student"}},
+        data: {
+          action: "submitJoinRequest",
+          publicLibraryId: publicId,
+          studentName: "Rahul Kumar",
+          studentPhone: "9876543210",
+          studentPhotoUrl: "https://evil.example.com/payload.jpg",
+        },
+      }),
+      {code: "invalid-argument"},
+  );
+
+  // Student submits seat claim with Seat A-4 (matching A-04!) + phone + Student ID + deviceId
+  const claimRes = await studentDir({
+    auth: {uid: "claim_stu_1", token: {role: "student"}},
+    data: {
+      action: "submitSeatClaimRequest",
+      publicLibraryId: publicId,
+      studentName: "Rahul Kumar",
+      claimedSeatNumber: "A-4",
+      claimedStudentCode: "std-0001",
+      studentPhone: "+91 9876543210",
+      deviceId: "android_claim_primary_7788",
+      deviceLabel: "OnePlus 12R",
+    },
+  });
+  assert.equal(claimRes.request.requestType, "seat_claim");
+  assert.equal(claimRes.request.claimedStudentCode, "STD-0001");
+  assert.equal(claimRes.request.claimedSeatNumber, "A-4");
+  assert.equal(claimRes.request.matchedStudentDocId, undefined);
+  assert.equal(claimRes.request.matchedPhoneHint, undefined);
+
+  // Stored doc and student listMyJoinRequests NEVER leak owner match metadata or raw device hash
+  const storedDoc = store.read(`library_join_requests/${claimRes.request.id}`);
+  assert.equal(storedDoc.matchedStudentDocId, undefined);
+  const myReqs = await studentDir({
+    auth: {uid: "claim_stu_1", token: {role: "student"}},
+    data: {action: "listMyJoinRequests"},
+  });
+  assert.equal(myReqs.requests.length, 1);
+  assert.equal(myReqs.requests[0].claimMatchLevel, undefined);
+  assert.equal(myReqs.requests[0].requestDeviceIdHash, undefined);
+
+  // Owner listJoinRequests computes live exact match server-side
+  const ownerList = await manageDir({
+    auth: {uid: "owner_claim", token: {}},
+    data: {action: "listJoinRequests"},
+  });
+  assert.equal(ownerList.requests.length, 1);
+  const item = ownerList.requests[0];
+  assert.equal(item.requestType, "seat_claim");
+  assert.equal(item.claimMatchLevel, "exact");
+  assert.equal(item.matchedStudentDocId, "stu_1");
+  assert.equal(item.matchedStudentCode, "STD-0001");
+  assert.equal(item.matchedPhoneHint, "••••3210");
+
+  // Owner 1-tap approves using matchedStudentDocId -> auto-binds student's claiming phone!
+  const approved = await manageDir({
+    auth: {uid: "owner_claim", token: {}},
+    data: {
+      action: "approveJoinRequest",
+      requestId: item.id,
+      studentId: item.matchedStudentDocId,
+    },
+  });
+  assert.equal(approved.approved, true);
+  assert.equal(approved.studentId, "stu_1");
+
+  const qrPayload =
+    "suneha://attendance?lib=owner_claim&lid=default_library&v=1&k=SecretKey987654&m=printed_simple";
+  // Different phone immediately blocked because claiming phone was auto-bound!
+  await assert.rejects(
+      scanQr({
+        auth: {uid: "claim_stu_1", token: {role: "student"}},
+        data: {
+          qrData: qrPayload,
+          deviceId: "android_intruder_phone_0000",
+        },
+      }),
+      {code: "permission-denied"},
+  );
+  // Same claiming phone succeeds!
+  const scanOk = await scanQr({
+    auth: {uid: "claim_stu_1", token: {role: "student"}},
+    data: {
+      qrData: qrPayload,
+      deviceId: "android_claim_primary_7788",
+      deviceLabel: "OnePlus 12R",
+    },
+  });
+  assert.equal(scanOk.action, "checked_in");
+
+  // Rate limit blocks >8 seat claim attempts within 15 minutes
+  for (let i = 0; i < 8; i++) {
+    await assert.rejects(
+        studentDir({
+          auth: {uid: "claim_stu_spam", token: {role: "student"}},
+          data: {
+            action: "submitSeatClaimRequest",
+            publicLibraryId: "lib_nonexistent_test",
+            studentName: "Spam Tester",
+            claimedSeatNumber: `S-${i + 1}`,
+            studentPhone: "9876500000",
+          },
+        }),
+        {code: "not-found"},
+    );
+  }
+  await assert.rejects(
+      studentDir({
+        auth: {uid: "claim_stu_spam", token: {role: "student"}},
+        data: {
+          action: "submitSeatClaimRequest",
+          publicLibraryId: "lib_nonexistent_test",
+          studentName: "Spam Tester",
+          claimedSeatNumber: "S-9",
+          studentPhone: "9876500000",
+        },
+      }),
+      {code: "resource-exhausted"},
+  );
+});
+
+test("optional library photos upload, validate securely, and appear in directory setup, search, and details", async () => {
+  const store = wrapStoreWithQueries(new MemoryStore());
+  const auth = makeAuthDouble();
+  const nowMs = Date.UTC(2026, 5, 10, 9, 0, 0);
+
+  seedActiveOwnerLibrary(store, "owner_photo", nowMs);
+  store.seed("users/owner_photo/profile/main", {
+    libraryName: "Suneha Visual Hub",
+    username: "SVH01",
+  });
+
+  const manageDirDefault = createManageStudentAppDirectoryHandler({
+    firestore: store,
+    firebaseAuth: auth,
+    assertNotBlocked: async () => {},
+    now: () => nowMs,
+  });
+
+  // 1) Real default validator rejects invalid magic bytes and oversized payloads
+  await assert.rejects(
+      manageDirDefault({
+        auth: {uid: "owner_photo", token: {}},
+        data: {
+          action: "uploadLibraryPhoto",
+          photoBase64: Buffer.from("not-an-image").toString("base64"),
+        },
+      }),
+      {code: "invalid-argument"},
+  );
+
+  const oversizedJpeg = Buffer.alloc(390 * 1024, 0xaa);
+  oversizedJpeg[0] = 0xff;
+  oversizedJpeg[1] = 0xd8;
+  await assert.rejects(
+      manageDirDefault({
+        auth: {uid: "owner_photo", token: {}},
+        data: {
+          action: "uploadLibraryPhoto",
+          photoBase64: oversizedJpeg.toString("base64"),
+        },
+      }),
+      {code: "invalid-argument"},
+  );
+
+  // Student account cannot upload library photos
+  await assert.rejects(
+      manageDirDefault({
+        auth: {uid: "stu_forbidden", token: {role: "student"}},
+        data: {
+          action: "uploadLibraryPhoto",
+          photoBase64: "dGVzdA==",
+        },
+      }),
+      {code: "permission-denied"},
+  );
+
+  let uploadSeq = 0;
+  const manageDir = createManageStudentAppDirectoryHandler({
+    firestore: store,
+    firebaseAuth: auth,
+    assertNotBlocked: async () => {},
+    uploadLibraryPhoto: async ({ownerUid, photoId}) => {
+      uploadSeq += 1;
+      return `https://firebasestorage.googleapis.com/v0/b/my123-99994.firebasestorage.app/o/${encodeURIComponent(`library_listing_photos/${ownerUid}/${uploadSeq}_${photoId}.jpg`)}?alt=media&token=tok${uploadSeq}`;
+    },
+    now: () => nowMs,
+  });
+  const studentDir = createStudentLibraryDirectoryHandler({
+    firestore: store,
+    now: () => nowMs,
+  });
+  const publicId = derivePublicLibraryId("owner_photo");
+
+  // 2) Optional photos start empty before any upload
+  await manageDir({
+    auth: {uid: "owner_photo", token: {}},
+    data: {
+      action: "saveListing",
+      isPublished: true,
+      name: "Suneha Visual Hub",
+      city: "Patna",
+    },
+  });
+  const initialSetup = await manageDir({
+    auth: {uid: "owner_photo", token: {}},
+    data: {action: "getSetup"},
+  });
+  assert.equal(initialSetup.coverPhotoUrl, "");
+  assert.deepEqual(initialSetup.photoUrls, []);
+
+  // 3) Upload 2 optional photos, reject untrusted URL, save with 2nd photo promoted to cover
+  const validJpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64");
+  const up1 = await manageDir({
+    auth: {uid: "owner_photo", token: {}},
+    data: {action: "uploadLibraryPhoto", photoBase64: validJpegB64},
+  });
+  const up2 = await manageDir({
+    auth: {uid: "owner_photo", token: {}},
+    data: {action: "uploadLibraryPhoto", photoBase64: validJpegB64},
+  });
+  assert.ok(up1.photoUrl.startsWith("https://firebasestorage.googleapis.com/"));
+  assert.ok(up2.photoUrl.startsWith("https://firebasestorage.googleapis.com/"));
+
+  await assert.rejects(
+      manageDir({
+        auth: {uid: "owner_photo", token: {}},
+        data: {
+          action: "saveListing",
+          isPublished: true,
+          name: "Suneha Visual Hub",
+          city: "Patna",
+          photoUrls: ["https://evil.example.com/spoof.jpg"],
+        },
+      }),
+      {code: "invalid-argument"},
+  );
+
+  await manageDir({
+    auth: {uid: "owner_photo", token: {}},
+    data: {
+      action: "saveListing",
+      isPublished: true,
+      name: "Suneha Visual Hub",
+      city: "Patna",
+      coverPhotoUrl: up2.photoUrl,
+      photoUrls: [up1.photoUrl, up2.photoUrl],
+    },
+  });
+
+  const savedSetup = await manageDir({
+    auth: {uid: "owner_photo", token: {}},
+    data: {action: "getSetup"},
+  });
+  assert.equal(savedSetup.coverPhotoUrl, up2.photoUrl);
+  assert.deepEqual(savedSetup.photoUrls, [up2.photoUrl, up1.photoUrl]);
+
+  const searchRes = await studentDir({
+    auth: null,
+    data: {action: "searchLibraries", query: "Visual Hub"},
+  });
+  assert.equal(searchRes.libraries.length, 1);
+  assert.equal(searchRes.libraries[0].coverPhotoUrl, up2.photoUrl);
+  assert.deepEqual(searchRes.libraries[0].photoUrls, [up2.photoUrl, up1.photoUrl]);
+
+  const detailsRes = await studentDir({
+    auth: null,
+    data: {action: "getLibraryDetails", publicLibraryId: publicId},
+  });
+  assert.equal(detailsRes.library.coverPhotoUrl, up2.photoUrl);
+  assert.deepEqual(detailsRes.library.photoUrls, [up2.photoUrl, up1.photoUrl]);
+
+  // 4) Owner can clear optional photos back to empty
+  await manageDir({
+    auth: {uid: "owner_photo", token: {}},
+    data: {
+      action: "saveListing",
+      isPublished: true,
+      name: "Suneha Visual Hub",
+      city: "Patna",
+      coverPhotoUrl: "",
+      photoUrls: [],
+    },
+  });
+  const clearedDetails = await studentDir({
+    auth: null,
+    data: {action: "getLibraryDetails", publicLibraryId: publicId},
+  });
+  assert.equal(clearedDetails.library.coverPhotoUrl, "");
+  assert.deepEqual(clearedDetails.library.photoUrls, []);
 });

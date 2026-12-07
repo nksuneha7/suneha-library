@@ -21,6 +21,7 @@ import '../widgets/student_app_link_card.dart';
 import '../widgets/student_attendance_calendar_card.dart';
 import 'add_student_screen.dart';
 import 'fee_history_screen.dart';
+import 'student_requests_screen.dart';
 
 import 'change_seat_screen.dart';
 
@@ -363,8 +364,8 @@ class _StudentViewScreenState extends State<StudentViewScreen> {
 
   Future<bool?> _showPayFeeDialog(StudentModel student) async {
     var paymentCompleted = false;
-    final showReceiptAfterPayment = await AppControlPreferences.instance
-        .loadShowFeeReceiptAfterPayment();
+    final showReceiptAfterPayment =
+        await AppControlPreferences.instance.loadShowFeeReceiptAfterPayment();
     if (!mounted) return false;
     await showFeePaymentDialog(
       context,
@@ -2196,6 +2197,11 @@ class _StudentViewScreenState extends State<StudentViewScreen> {
               StudentAppLinkCard(
                 student: student,
                 autoLoad: widget.refreshOnOpen,
+                onOpenApprovalRequests: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const StudentRequestsScreen(),
+                  ),
+                ),
               ),
               const SizedBox(height: 14),
               _timeline(student),

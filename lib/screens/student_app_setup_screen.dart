@@ -1,19 +1,26 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../services/friendly_error_message.dart';
-import '../services/seat_assignment_service.dart';
 import '../services/student_app_directory_service.dart';
-import 'add_student_screen.dart';
+import '../services/student_photo_service.dart';
+import '../widgets/student_directory_theme.dart';
+import 'student_requests_screen.dart';
 import 'subscription/subscription_plan_screen.dart';
 import 'subscription_access_gate.dart';
 
-/// Responsive, theme-driven screen allowing Library Owners to publish their
-/// library to Suneha Student App and process incoming student join requests.
+/// Premium Royal Blue Student App Setup screen backed by real Firestore/Cloud
+/// Function listing data (`StudentAppDirectoryService`).
 class StudentAppSetupScreen extends StatefulWidget {
   const StudentAppSetupScreen({
     super.key,
+    this.initialTabIndex = 0,
     this.isReadOnlyOverride,
     this.loadSetupFn,
     this.saveListingFn,
@@ -24,8 +31,10 @@ class StudentAppSetupScreen extends StatefulWidget {
     this.loadLinkableStudentsFn,
     this.detectLocationFn,
     this.admitNewStudentFn,
+    this.pickAndUploadPhotoFn,
   });
 
+  final int initialTabIndex;
   final bool? isReadOnlyOverride;
   final Future<StudentAppSetupConfig> Function()? loadSetupFn;
   final Future<StudentAppSetupConfig> Function(StudentAppSetupConfig config)?
@@ -39,13 +48,15 @@ class StudentAppSetupScreen extends StatefulWidget {
   final Future<List<LinkableLibraryStudent>> Function()? loadLinkableStudentsFn;
   final Future<({double lat, double lng})> Function()? detectLocationFn;
   final Future<String?> Function(OwnerJoinRequestItem req)? admitNewStudentFn;
+  final Future<String?> Function(ImageSource source)? pickAndUploadPhotoFn;
 
   @override
   State<StudentAppSetupScreen> createState() => _StudentAppSetupScreenState();
 }
 
-class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
-    with SingleTickerProviderStateMixin {
+class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
+  static const int _maxLibraryPhotos = 4;
+
   static const Map<String, IconData> _facilityIcons = <String, IconData>{
     'Wi-Fi': Icons.wifi_rounded,
     'Air conditioning': Icons.ac_unit_rounded,
@@ -61,17 +72,13 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
     'Newspaper/Magazines': Icons.newspaper_rounded,
   };
 
-  late final TabController _tabController;
-
   bool _isLoading = true;
   bool _isSaving = false;
   bool _isDetectingGps = false;
-  bool _isBusyRequest = false;
+  bool _isUploadingPhoto = false;
   String? _loadError;
 
   StudentAppSetupConfig _config = const StudentAppSetupConfig();
-  List<OwnerJoinRequestItem> _requests = const <OwnerJoinRequestItem>[];
-  String _requestFilter = 'pending';
 
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _descController = TextEditingController();
@@ -82,53 +89,40 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _timingsController = TextEditingController();
   final TextEditingController _feeController = TextEditingController();
-  final TextEditingController _latController = TextEditingController();
-  final TextEditingController _lngController = TextEditingController();
 
+  double? _lat;
+  double? _lng;
   bool _isPublished = false;
   bool _shareShifts = true;
   bool _shareRooms = true;
   bool _acceptingRequests = true;
   bool _showSeatAvailability = true;
-  String? _selectedPreviewShiftId;
-  String? _selectedPreviewRoomId;
   Set<String> _selectedFacilities = <String>{};
+  List<String> _photoUrls = <String>[];
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-    for (final ctrl in _allControllers) {
-      ctrl.addListener(_onPreviewFieldChanged);
+    if (widget.initialTabIndex == 0) {
+      _loadSetup();
     }
-    _loadAll();
-  }
-
-  List<TextEditingController> get _allControllers => [
-        _nameController,
-        _descController,
-        _addressController,
-        _cityController,
-        _stateController,
-        _pincodeController,
-        _phoneController,
-        _timingsController,
-        _feeController,
-        _latController,
-        _lngController,
-      ];
-
-  void _onPreviewFieldChanged() {
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    for (final ctrl in _allControllers) {
-      ctrl.removeListener(_onPreviewFieldChanged);
+    for (final ctrl in [
+      _nameController,
+      _descController,
+      _addressController,
+      _cityController,
+      _stateController,
+      _pincodeController,
+      _phoneController,
+      _timingsController,
+      _feeController,
+    ]) {
       ctrl.dispose();
     }
-    _tabController.dispose();
     super.dispose();
   }
 
@@ -145,8 +139,6 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
   }
 
   bool get _hasUnsavedChanges {
-    final initLat = _config.lat != null ? _config.lat!.toStringAsFixed(6) : '';
-    final initLng = _config.lng != null ? _config.lng!.toStringAsFixed(6) : '';
     final initFee = _config.monthlyFee?.toString() ?? '';
     return _isPublished != _config.isPublished ||
         _shareShifts != _config.shareShifts ||
@@ -162,29 +154,23 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
         _phoneController.text.trim() != _config.contactPhone.trim() ||
         _timingsController.text.trim() != _config.timings.trim() ||
         _feeController.text.trim() != initFee ||
-        _latController.text.trim() != initLat ||
-        _lngController.text.trim() != initLng ||
-        !setEquals(_selectedFacilities, _config.facilities.toSet());
+        _lat != _config.lat ||
+        _lng != _config.lng ||
+        !setEquals(_selectedFacilities, _config.facilities.toSet()) ||
+        !listEquals(_photoUrls, _config.photoUrls);
   }
 
-  void _applySetupToControllers(StudentAppSetupConfig cfg) {
+  void _applySetupToState(StudentAppSetupConfig cfg) {
     _config = cfg;
     _isPublished = cfg.isPublished;
     _shareShifts = cfg.shareShifts;
     _shareRooms = cfg.shareRooms;
     _acceptingRequests = cfg.acceptingJoinRequests;
     _showSeatAvailability = cfg.showLiveSeatAvailability;
-    _selectedPreviewShiftId = cfg.shiftOptions.any(
-      (s) => s.id == _selectedPreviewShiftId,
-    )
-        ? _selectedPreviewShiftId
-        : (cfg.shiftOptions.isNotEmpty ? cfg.shiftOptions.first.id : null);
-    _selectedPreviewRoomId = cfg.roomOptions.any(
-      (r) => r.id == _selectedPreviewRoomId,
-    )
-        ? _selectedPreviewRoomId
-        : (cfg.roomOptions.isNotEmpty ? cfg.roomOptions.first.id : null);
+    _lat = cfg.lat;
+    _lng = cfg.lng;
     _selectedFacilities = Set<String>.from(cfg.facilities);
+    _photoUrls = List<String>.from(cfg.photoUrls);
     _nameController.text = cfg.name;
     _descController.text = cfg.description;
     _addressController.text = cfg.address;
@@ -194,30 +180,20 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
     _phoneController.text = cfg.contactPhone;
     _timingsController.text = cfg.timings;
     _feeController.text = cfg.monthlyFee?.toString() ?? '';
-    _latController.text = cfg.lat != null ? cfg.lat!.toStringAsFixed(6) : '';
-    _lngController.text = cfg.lng != null ? cfg.lng!.toStringAsFixed(6) : '';
   }
 
-  Future<void> _loadAll() async {
+  Future<void> _loadSetup() async {
     setState(() {
       _isLoading = true;
       _loadError = null;
     });
     try {
-      final setupFuture = widget.loadSetupFn != null
-          ? widget.loadSetupFn!()
-          : StudentAppDirectoryService.instance.loadSetup();
-      final reqFuture = widget.loadRequestsFn != null
-          ? widget.loadRequestsFn!()
-          : StudentAppDirectoryService.instance.loadJoinRequests();
-
-      final results = await Future.wait<dynamic>([setupFuture, reqFuture]);
+      final cfg = widget.loadSetupFn != null
+          ? await widget.loadSetupFn!()
+          : await StudentAppDirectoryService.instance.loadSetup();
       if (!mounted) return;
-      final cfg = results[0] as StudentAppSetupConfig;
-      final reqs = results[1] as List<OwnerJoinRequestItem>;
       setState(() {
-        _applySetupToControllers(cfg);
-        _requests = reqs;
+        _applySetupToState(cfg);
         _isLoading = false;
       });
     } catch (e) {
@@ -232,39 +208,29 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
     }
   }
 
-  Future<void> _detectCurrentLocation() async {
+  void _showMsg(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _detectCurrentCoords() async {
     if (_isDetectingGps) return;
     setState(() => _isDetectingGps = true);
     try {
-      ({double lat, double lng}) coords;
+      final ({double lat, double lng}) coords;
       if (widget.detectLocationFn != null) {
         coords = await widget.detectLocationFn!();
       } else {
-        final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-        if (!serviceEnabled) {
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Please turn on GPS / Location first.'),
-              action: SnackBarAction(
-                label: 'Turn On GPS',
-                onPressed: () {
-                  Geolocator.openLocationSettings();
-                },
-              ),
-            ),
-          );
-          return;
+        final enabled = await Geolocator.isLocationServiceEnabled();
+        if (!enabled) {
+          throw Exception('Please enable phone GPS / Location first.');
         }
-        var perm = await Geolocator.checkPermission();
-        if (perm == LocationPermission.denied) {
-          perm = await Geolocator.requestPermission();
+        var permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.denied) {
+          permission = await Geolocator.requestPermission();
         }
-        if (perm == LocationPermission.denied ||
-            perm == LocationPermission.deniedForever) {
-          throw Exception(
-            'Location permission is required to detect your library GPS.',
-          );
+        if (permission != LocationPermission.always &&
+            permission != LocationPermission.whileInUse) {
+          throw Exception('Location permission is needed to detect GPS.');
         }
         Position? pos;
         try {
@@ -276,71 +242,50 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
           pos = await Geolocator.getLastKnownPosition();
           if (pos == null) rethrow;
         }
-        coords = (lat: pos.latitude, lng: pos.longitude);
+        final resolved = pos;
+        coords = (lat: resolved.latitude, lng: resolved.longitude);
       }
       if (!mounted) return;
       setState(() {
-        _latController.text = coords.lat.toStringAsFixed(6);
-        _lngController.text = coords.lng.toStringAsFixed(6);
+        _lat = coords.lat;
+        _lng = coords.lng;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Library GPS coordinates detected.')),
-      );
+      _showMsg('Library GPS pinned cleanly.');
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            friendlyErrorMessage(e, fallback: 'Could not detect GPS location.'),
-          ),
-        ),
-      );
+      if (mounted) {
+        _showMsg(
+          friendlyErrorMessage(e, fallback: 'Could not detect GPS location.'),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isDetectingGps = false);
     }
   }
 
-  Future<void> _saveListing() async {
-    if (_isSaving) return;
+  Future<bool> _saveListing({bool? forcePublished}) async {
+    if (_isSaving) return false;
 
+    final targetPublished = forcePublished ?? _isPublished;
     final name = _nameController.text.trim();
     final city = _cityController.text.trim();
-    if (_isPublished && name.length < 2) {
-      _showMsg('Enter Library Name before publishing to Student App.');
-      return;
+    if (targetPublished && name.length < 2) {
+      _showMsg('Enter Library Name before publishing to Suneha Student.');
+      return false;
     }
-    if (_isPublished && city.length < 2) {
+    if (targetPublished && city.length < 2) {
       _showMsg('Enter City so nearby students can find your library.');
-      return;
-    }
-
-    final rawLat = _latController.text.trim();
-    final rawLng = _lngController.text.trim();
-    double? lat;
-    double? lng;
-    if (rawLat.isNotEmpty || rawLng.isNotEmpty) {
-      lat = double.tryParse(rawLat);
-      lng = double.tryParse(rawLng);
-      if (lat == null ||
-          lng == null ||
-          lat < -90 ||
-          lat > 90 ||
-          lng < -180 ||
-          lng > 180) {
-        _showMsg('Enter valid Latitude and Longitude coordinates.');
-        return;
-      }
+      return false;
     }
 
     final rawFee = _feeController.text.trim();
     final fee = rawFee.isEmpty ? null : int.tryParse(rawFee);
     if (rawFee.isNotEmpty && (fee == null || fee < 0)) {
       _showMsg('Monthly fee must be a valid non-negative number.');
-      return;
+      return false;
     }
 
     final nextCfg = _config.copyWith(
-      isPublished: _isPublished,
+      isPublished: targetPublished,
       shareShifts: _shareShifts,
       shareRooms: _shareRooms,
       acceptingJoinRequests: _acceptingRequests,
@@ -357,10 +302,12 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
           : _timingsController.text.trim(),
       monthlyFee: fee,
       clearMonthlyFee: fee == null,
-      lat: lat,
-      lng: lng,
-      clearCoords: lat == null || lng == null,
+      lat: _lat,
+      lng: _lng,
+      clearCoords: _lat == null || _lng == null,
       facilities: _selectedFacilities.toList(growable: false),
+      coverPhotoUrl: _photoUrls.isNotEmpty ? _photoUrls.first : '',
+      photoUrls: List<String>.unmodifiable(_photoUrls),
     );
 
     setState(() => _isSaving = true);
@@ -368,2250 +315,714 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
       final saved = widget.saveListingFn != null
           ? await widget.saveListingFn!(nextCfg)
           : await StudentAppDirectoryService.instance.saveListing(nextCfg);
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() {
-        _applySetupToControllers(saved);
+        _applySetupToState(saved);
         _isSaving = false;
       });
       _showMsg(
         saved.isPublished
-            ? 'Library details published to Suneha Student App.'
-            : 'Student App settings saved (Listing hidden).',
+            ? 'Published to Suneha Student app!'
+            : 'Saved as Draft (not visible in search yet).',
       );
+      return true;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() => _isSaving = false);
       _showMsg(friendlyErrorMessage(e, fallback: 'Could not save settings.'));
+      return false;
     }
   }
 
-  void _showMsg(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
-  Future<String?> _openAdmitForm(OwnerJoinRequestItem req) {
-    if (widget.admitNewStudentFn != null) {
-      return widget.admitNewStudentFn!(req);
-    }
-    return Navigator.push<String>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => AddStudentScreen(
-          returnCreatedStudentId: true,
-          prefill: StudentAdmissionPrefill(
-            studentName: req.studentName,
-            phoneNumber: req.studentPhone,
-            fatherName: req.fatherName,
-            address: req.address,
-            gender: req.gender,
-            photoUrl: req.studentPhotoUrl,
-            preferredShiftId: req.requestedShiftId,
-            preferredShiftHint: req.requestedShift,
-            preferredRoomId: req.requestedRoomId,
-            preferredRoomName: req.requestedRoomName,
-            preferredSeatDocId: req.requestedSeatDocId,
-            preferredSeatNumber: req.requestedSeatNumber,
-          ),
-        ),
-      ),
+  Future<String?> _defaultPickAndUploadPhoto(ImageSource source) async {
+    final picked = await ImagePicker().pickImage(
+      source: source,
+      imageQuality: 85,
+      maxWidth: 1280,
+      maxHeight: 1280,
     );
+    if (picked == null) return null;
+    final prepared =
+        await StudentPhotoService.instance.prepareForUpload(File(picked.path));
+    final bytes = await prepared.readAsBytes();
+    final encoded = base64Encode(bytes);
+    return StudentAppDirectoryService.instance.uploadLibraryPhoto(encoded);
   }
 
-  Future<void> _onApproveTap(OwnerJoinRequestItem req) async {
-    if (_isBusyRequest) return;
-    final palette = _SetupPalette.of(context);
-    final hasDirect = req.hasDirectSeatSelection;
-    final choice = await showModalBottomSheet<String>(
+  Future<void> _pickAndAddPhoto(
+    DirectoryUiPalette palette,
+    VoidCallback refreshSheet,
+  ) async {
+    if (_isUploadingPhoto || _photoUrls.length >= _maxLibraryPhotos) return;
+    final source = await showModalBottomSheet<ImageSource>(
       context: context,
-      isScrollControlled: true,
       backgroundColor: palette.cardBg,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 14),
-                  decoration: BoxDecoration(
-                    color: palette.cardBorder,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 24,
-                    backgroundColor: palette.softAccentBg,
-                    backgroundImage: req.studentPhotoUrl.isNotEmpty
-                        ? NetworkImage(req.studentPhotoUrl)
-                        : null,
-                    child: req.studentPhotoUrl.isEmpty
-                        ? Icon(
-                            Icons.person_rounded,
-                            color: palette.accentIcon,
-                          )
-                        : null,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Admit ${req.studentName}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w900,
-                            color: palette.textPrimary,
-                          ),
-                        ),
-                        Text(
-                          req.studentPhone,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: palette.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              if (hasDirect) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: palette.softAccentBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: palette.softAccentBorder),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${req.requestedRoomName.isNotEmpty ? '${req.requestedRoomName} · ' : ''}Seat ${req.requestedSeatNumber}',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          color: palette.accentText,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '${req.requestedShift}${req.requestedFee != null ? ' · ₹${req.requestedFee}/mo (${req.requestedBillingCycleDays}d)' : ''}',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: palette.accentIcon,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                ListTile(
-                  key: const ValueKey('one-tap-approve-button'),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    side: BorderSide(color: palette.successBorder),
-                  ),
-                  tileColor: palette.successBg,
-                  leading: Icon(
-                    Icons.verified_rounded,
-                    color: palette.successText,
-                  ),
-                  title: Text(
-                    'Approve & Assign Seat Now',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w900,
-                      color: palette.successText,
-                    ),
-                  ),
-                  subtitle: Text(
-                    'Instantly books Seat ${req.requestedSeatNumber} with selected Shift price & photo',
-                    style: TextStyle(color: palette.textSecondary),
-                  ),
-                  onTap: () => Navigator.pop(ctx, 'quick'),
-                ),
-                const SizedBox(height: 10),
-              ] else ...[
-                const SizedBox(height: 8),
-                Text(
-                  'Assign a seat using your standard Student Admission flow, or link this account to an existing admitted student.',
-                  style:
-                      TextStyle(fontSize: 12.5, color: palette.textSecondary),
-                ),
-                const SizedBox(height: 14),
-              ],
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(color: palette.cardBorder),
-                ),
-                leading: Icon(
-                  Icons.person_add_alt_1_rounded,
-                  color: palette.accentIcon,
-                ),
-                title: Text(
-                  hasDirect
-                      ? 'Edit Details / Collect Cash Fee First'
-                      : 'New Admission (Assign Seat & Fee)',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: palette.textPrimary,
-                  ),
-                ),
-                subtitle: Text(
-                  'Opens Add Student with photo, name, phone, shift & seat pre-filled',
-                  style: TextStyle(color: palette.textSecondary),
-                ),
-                onTap: () => Navigator.pop(ctx, 'new'),
-              ),
-              const SizedBox(height: 10),
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(color: palette.cardBorder),
-                ),
-                leading: Icon(
-                  Icons.link_rounded,
-                  color: palette.infoText,
-                ),
-                title: Text(
-                  'Link Already Admitted Student',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: palette.textPrimary,
-                  ),
-                ),
-                subtitle: Text(
-                  'Connect an existing library seat record directly',
-                  style: TextStyle(color: palette.textSecondary),
-                ),
-                onTap: () => Navigator.pop(ctx, 'existing'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (!mounted || choice == null) return;
-
-    if (choice == 'quick') {
-      setState(() => _isBusyRequest = true);
-      try {
-        if (widget.quickApproveRequestFn != null) {
-          await widget.quickApproveRequestFn!(req);
-        } else {
-          await StudentAppDirectoryService.instance
-              .admitAndApproveJoinRequest(req);
-        }
-        if (!mounted) return;
-        _showMsg(
-          '${req.studentName} approved and assigned Seat ${req.requestedSeatNumber}!',
-        );
-        await _loadAll();
-      } on SeatAssignmentException catch (e) {
-        if (!mounted) return;
-        setState(() => _isBusyRequest = false);
-        _showMsg('${e.message} Opening admission form...');
-        final createdId = await _openAdmitForm(req);
-        if (!mounted || createdId == null || createdId.trim().isEmpty) return;
-        setState(() => _isBusyRequest = true);
-        try {
-          if (widget.approveRequestFn != null) {
-            await widget.approveRequestFn!(req.id, createdId.trim());
-          } else {
-            await StudentAppDirectoryService.instance.approveJoinRequest(
-              requestId: req.id,
-              studentId: createdId.trim(),
-            );
-          }
-          if (!mounted) return;
-          _showMsg('Student approved and linked to Suneha Student App.');
-          await _loadAll();
-        } finally {
-          if (mounted) setState(() => _isBusyRequest = false);
-        }
-      } catch (e) {
-        if (!mounted) return;
-        _showMsg(friendlyErrorMessage(e, fallback: 'Approval failed.'));
-      } finally {
-        if (mounted) setState(() => _isBusyRequest = false);
-      }
-      return;
-    }
-
-    String? chosenStudentId;
-    if (choice == 'new') {
-      chosenStudentId = await _openAdmitForm(req);
-    } else if (choice == 'existing') {
-      chosenStudentId = await _pickExistingStudentId();
-    }
-
-    if (!mounted || chosenStudentId == null || chosenStudentId.trim().isEmpty) {
-      return;
-    }
-
-    setState(() => _isBusyRequest = true);
-    try {
-      if (widget.approveRequestFn != null) {
-        await widget.approveRequestFn!(req.id, chosenStudentId.trim());
-      } else {
-        await StudentAppDirectoryService.instance.approveJoinRequest(
-          requestId: req.id,
-          studentId: chosenStudentId.trim(),
-        );
-      }
-      if (!mounted) return;
-      _showMsg('Student approved and linked to Suneha Student App.');
-      await _loadAll();
-    } catch (e) {
-      if (!mounted) return;
-      _showMsg(friendlyErrorMessage(e, fallback: 'Approval failed.'));
-    } finally {
-      if (mounted) setState(() => _isBusyRequest = false);
-    }
-  }
-
-  Future<String?> _pickExistingStudentId() async {
-    setState(() => _isBusyRequest = true);
-    List<LinkableLibraryStudent> students = const <LinkableLibraryStudent>[];
-    try {
-      students = widget.loadLinkableStudentsFn != null
-          ? await widget.loadLinkableStudentsFn!()
-          : await StudentAppDirectoryService.instance
-              .loadExistingStudentsForLink();
-    } catch (e) {
-      if (mounted) {
-        _showMsg(friendlyErrorMessage(e, fallback: 'Could not load students.'));
-      }
-      return null;
-    } finally {
-      if (mounted) setState(() => _isBusyRequest = false);
-    }
-
-    if (!mounted) return null;
-    if (students.isEmpty) {
-      _showMsg('No unlinked active students found. Use New Admission instead.');
-      return null;
-    }
-
-    final palette = _SetupPalette.of(context);
-    String search = '';
-    return showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: palette.cardBg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final q = search.trim().toLowerCase();
-          final filtered = students.where((s) {
-            if (q.isEmpty) return true;
-            return s.studentName.toLowerCase().contains(q) ||
-                s.studentCode.toLowerCase().contains(q) ||
-                s.seatId.toLowerCase().contains(q) ||
-                s.phoneNumber.toLowerCase().contains(q);
-          }).toList(growable: false);
-
-          return DraggableScrollableSheet(
-            expand: false,
-            initialChildSize: 0.72,
-            maxChildSize: 0.92,
-            builder: (_, scrollCtrl) => Column(
-              children: [
-                const SizedBox(height: 10),
-                Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: palette.cardBorder,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Select Admitted Student',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900,
-                    color: palette.textPrimary,
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: TextField(
-                    onChanged: (v) => setSheetState(() => search = v),
-                    decoration: InputDecoration(
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      hintText: 'Search by name, STD code, or seat',
-                      filled: true,
-                      fillColor: palette.inputFill,
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: filtered.isEmpty
-                      ? Center(
-                          child: Text(
-                            'No matching student found',
-                            style: TextStyle(
-                              color: palette.textSecondary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        )
-                      : ListView.separated(
-                          controller: scrollCtrl,
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          itemCount: filtered.length,
-                          separatorBuilder: (_, __) => Divider(
-                            height: 1,
-                            color: palette.cardBorder,
-                          ),
-                          itemBuilder: (_, idx) {
-                            final st = filtered[idx];
-                            return ListTile(
-                              title: Text(
-                                st.studentName,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  color: palette.textPrimary,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '${st.studentCode} · Seat ${st.seatId.isEmpty ? 'N/A' : st.seatId}${st.roomName.isNotEmpty ? ' (${st.roomName})' : ''}',
-                                style: TextStyle(color: palette.textSecondary),
-                              ),
-                              trailing: const Icon(Icons.chevron_right_rounded),
-                              onTap: () => Navigator.pop(ctx, st.id),
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Future<void> _onRejectTap(OwnerJoinRequestItem req) async {
-    if (_isBusyRequest) return;
-    final note = await showDialog<String>(
-      context: context,
-      builder: (_) => _RejectReasonDialog(studentName: req.studentName),
-    );
-    if (note == null || !mounted) return;
-
-    setState(() => _isBusyRequest = true);
-    try {
-      if (widget.rejectRequestFn != null) {
-        await widget.rejectRequestFn!(req.id, note);
-      } else {
-        await StudentAppDirectoryService.instance.rejectJoinRequest(
-          requestId: req.id,
-          ownerNote: note,
-        );
-      }
-      if (!mounted) return;
-      _showMsg('Join request rejected.');
-      await _loadAll();
-    } catch (e) {
-      if (!mounted) return;
-      _showMsg(friendlyErrorMessage(e, fallback: 'Reject failed.'));
-    } finally {
-      if (mounted) setState(() => _isBusyRequest = false);
-    }
-  }
-
-  void _openPreviewSheet(_SetupPalette palette) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: palette.cardBg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 14),
-                  decoration: BoxDecoration(
-                    color: palette.cardBorder,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              _buildStudentAppPreviewCard(palette, showSectionHeader: true),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = _SetupPalette.of(context);
-    final isReadOnly = _effectiveReadOnly(context);
-    final pendingCount = _requests.where((r) => r.isPending).length;
-    final dirty = !isReadOnly && _hasUnsavedChanges;
-
-    return Scaffold(
-      backgroundColor: palette.pageBg,
-      appBar: AppBar(
-        elevation: 0,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-              'Set Student App',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
-            ),
-            if (!_isLoading && _loadError == null)
-              Text(
-                _config.libraryCode.isNotEmpty
-                    ? 'Code: ${_config.libraryCode} · ${_isPublished ? 'Published' : 'Hidden'}'
-                    : (_isPublished
-                        ? 'Published to Student App'
-                        : 'Draft / Hidden'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: palette.headerForeground.withValues(alpha: 0.85),
-                ),
-              ),
-          ],
-        ),
-        foregroundColor: palette.headerForeground,
-        flexibleSpace: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [palette.brandStart, palette.brandEnd],
-            ),
-          ),
-        ),
-        actions: [
-          if (!_isLoading &&
-              _loadError == null &&
-              dirty &&
-              MediaQuery.sizeOf(context).width >= 400)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: TextButton.icon(
-                onPressed: _isSaving ? null : _saveListing,
-                style: TextButton.styleFrom(
-                  foregroundColor: palette.headerForeground,
-                  backgroundColor: Colors.white.withValues(alpha: 0.16),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                ),
-                icon: const Icon(Icons.check_rounded, size: 17),
-                label: const Text(
-                  'Save',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
-                ),
-              ),
-            ),
-          if (!_isLoading && _loadError == null)
-            IconButton(
-              tooltip: 'Preview Card',
-              onPressed: () => _openPreviewSheet(palette),
-              icon: const Icon(Icons.visibility_outlined),
-            ),
-          IconButton(
-            tooltip: 'Refresh',
-            onPressed: _isLoading ? null : _loadAll,
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-        ],
-        bottom: TabBar(
-          controller: _tabController,
-          indicatorColor: palette.headerForeground,
-          indicatorWeight: 3,
-          labelColor: palette.headerForeground,
-          unselectedLabelColor:
-              palette.headerForeground.withValues(alpha: 0.72),
-          labelStyle: const TextStyle(
-            fontWeight: FontWeight.w800,
-            fontSize: 13,
-          ),
-          tabs: [
-            Tab(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: const [
-                    Icon(Icons.storefront_rounded, size: 18),
-                    SizedBox(width: 6),
-                    Text('Library Listing'),
-                  ],
-                ),
-              ),
-            ),
-            Tab(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.person_add_alt_rounded, size: 18),
-                    const SizedBox(width: 6),
-                    Text(
-                      pendingCount > 0
-                          ? 'Join Requests ($pendingCount)'
-                          : 'Join Requests',
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _loadError != null
-              ? _buildErrorView(palette)
-              : TabBarView(
-                  controller: _tabController,
-                  children: [
-                    _buildListingTab(palette, isReadOnly: isReadOnly),
-                    _buildRequestsTab(palette, isReadOnly: isReadOnly),
-                  ],
-                ),
-    );
-  }
-
-  Widget _buildErrorView(_SetupPalette palette) {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
+      builder: (sheetCtx) => SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: _card(
-            palette,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CircleAvatar(
-                  radius: 28,
-                  backgroundColor: palette.dangerBg,
-                  child: Icon(
-                    Icons.cloud_off_rounded,
-                    color: palette.dangerText,
-                    size: 28,
-                  ),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Add Library Photo',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                  color: palette.textPrimary,
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  _loadError!,
-                  textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                key: const ValueKey('photo-source-gallery'),
+                leading:
+                    Icon(Icons.photo_library_outlined, color: palette.primary),
+                title: Text(
+                  'Choose from Gallery',
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                     color: palette.textPrimary,
                   ),
                 ),
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  onPressed: _loadAll,
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('Retry'),
+                onTap: () => Navigator.pop(sheetCtx, ImageSource.gallery),
+              ),
+              ListTile(
+                key: const ValueKey('photo-source-camera'),
+                leading:
+                    Icon(Icons.camera_alt_outlined, color: palette.primary),
+                title: Text(
+                  'Take Photo',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: palette.textPrimary,
+                  ),
                 ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  bool _isCompact(BuildContext context, double width) {
-    return width < 340 || MediaQuery.textScalerOf(context).scale(1) > 1.28;
-  }
-
-  Widget _responsivePair({
-    required BuildContext context,
-    required double availableWidth,
-    required Widget first,
-    required Widget second,
-    double spacing = 10,
-    int firstFlex = 1,
-    int secondFlex = 1,
-  }) {
-    if (_isCompact(context, availableWidth)) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          first,
-          SizedBox(height: spacing),
-          second,
-        ],
-      );
-    }
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(flex: firstFlex, child: first),
-        SizedBox(width: spacing),
-        Expanded(flex: secondFlex, child: second),
-      ],
-    );
-  }
-
-  Widget _buildListingTab(_SetupPalette palette, {required bool isReadOnly}) {
-    final planMissingFeature = !_config.planIncludesStudentApp;
-    final subExpired =
-        !_config.subscriptionActive || (widget.isReadOnlyOverride ?? false);
-    final dirty = !isReadOnly && _hasUnsavedChanges;
-
-    return RefreshIndicator(
-      onRefresh: _loadAll,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final isWide = constraints.maxWidth >= 820;
-          final horizPad = constraints.maxWidth < 360 ? 12.0 : 16.0;
-          final innerMaxWidth = isWide ? 1080.0 : 640.0;
-          final fieldWidth = (constraints.maxWidth.clamp(0.0, innerMaxWidth)) -
-              (horizPad * 2) -
-              32;
-
-          return Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: innerMaxWidth),
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(horizPad, 16, horizPad, 32),
-                children: [
-                  if (planMissingFeature || subExpired) ...[
-                    _buildEntitlementBanner(
-                      palette,
-                      planMissingFeature: planMissingFeature,
-                    ),
-                    const SizedBox(height: 12),
-                  ] else if (_config.effectiveVisibleInStudentApp) ...[
-                    _buildLiveStatusBanner(palette),
-                    const SizedBox(height: 12),
-                  ],
-                  if (dirty) ...[
-                    _buildUnsavedQuickBar(palette),
-                    const SizedBox(height: 12),
-                  ],
-                  if (isWide) ...[
-                    _buildOverviewMetricsStrip(palette),
-                    const SizedBox(height: 14),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          flex: 6,
-                          child: Column(
-                            children: [
-                              _buildVisibilityControlsCard(
-                                palette,
-                                isReadOnly: isReadOnly,
-                              ),
-                              const SizedBox(height: 14),
-                              _buildFacilitiesCard(
-                                palette,
-                                isReadOnly: isReadOnly,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          flex: 5,
-                          child: Column(
-                            children: [
-                              _buildStudentAppPreviewCard(palette),
-                              const SizedBox(height: 14),
-                              _buildLibraryDetailsCard(
-                                context,
-                                palette,
-                                availableWidth: (innerMaxWidth * 5 / 11) - 48,
-                                isReadOnly: isReadOnly,
-                              ),
-                              const SizedBox(height: 14),
-                              _buildGpsLocationCard(
-                                context,
-                                palette,
-                                availableWidth: (innerMaxWidth * 5 / 11) - 48,
-                                isReadOnly: isReadOnly,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ] else ...[
-                    _buildVisibilityControlsCard(
-                      palette,
-                      isReadOnly: isReadOnly,
-                    ),
-                    const SizedBox(height: 14),
-                    _buildOverviewMetricsStrip(palette),
-                    const SizedBox(height: 14),
-                    _buildLibraryDetailsCard(
-                      context,
-                      palette,
-                      availableWidth: fieldWidth,
-                      isReadOnly: isReadOnly,
-                    ),
-                    const SizedBox(height: 14),
-                    _buildGpsLocationCard(
-                      context,
-                      palette,
-                      availableWidth: fieldWidth,
-                      isReadOnly: isReadOnly,
-                    ),
-                    const SizedBox(height: 14),
-                    _buildStudentAppPreviewCard(palette),
-                    const SizedBox(height: 14),
-                    _buildFacilitiesCard(palette, isReadOnly: isReadOnly),
-                  ],
-                  const SizedBox(height: 18),
-                  _buildPrimarySaveButton(palette, isReadOnly: isReadOnly),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildLiveStatusBanner(_SetupPalette palette) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.successBg,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: palette.successBorder),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.verified_rounded,
-            color: palette.successText,
-            size: 22,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Live in Student App Search (${_config.planName.isEmpty ? 'Active Plan' : _config.planName}) — Students nearby can discover your library.',
-              style: TextStyle(
-                color: palette.successText,
-                fontWeight: FontWeight.w800,
-                fontSize: 12.5,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOverviewMetricsStrip(_SetupPalette palette) {
-    final pendingCount = _requests.where((r) => r.isPending).length;
-    return _card(
-      palette,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          _metricPill(
-            palette,
-            icon: Icons.event_seat_rounded,
-            label: '${_config.availableSeats}/${_config.totalSeats} Seats Free',
-            color: palette.successText,
-            bgColor: palette.successBg,
-          ),
-          _metricPill(
-            palette,
-            icon: Icons.schedule_rounded,
-            label: '${_config.shiftOptions.length} Shifts',
-            color: palette.accentIcon,
-            bgColor: palette.softAccentBg,
-          ),
-          _metricPill(
-            palette,
-            icon: Icons.meeting_room_outlined,
-            label: '${_config.roomOptions.length} Rooms',
-            color: palette.accentIcon,
-            bgColor: palette.softAccentBg,
-          ),
-          InkWell(
-            borderRadius: BorderRadius.circular(20),
-            onTap: () => _tabController.animateTo(1),
-            child: _metricPill(
-              palette,
-              icon: Icons.person_add_alt_1_rounded,
-              label: '$pendingCount Pending',
-              color: pendingCount > 0
-                  ? palette.warningText
-                  : palette.textSecondary,
-              bgColor: pendingCount > 0 ? palette.warningBg : palette.inputFill,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _metricPill(
-    _SetupPalette palette, {
-    required IconData icon,
-    required String label,
-    required Color color,
-    required Color bgColor,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14.5, color: color),
-          const SizedBox(width: 5),
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color,
-                fontWeight: FontWeight.w800,
-                fontSize: 12,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildUnsavedQuickBar(_SetupPalette palette) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: palette.warningBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: palette.warningBorder),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.edit_note_rounded, color: palette.warningText, size: 20),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'You have unsaved changes',
-              style: TextStyle(
-                color: palette.warningText,
-                fontWeight: FontWeight.w800,
-                fontSize: 12.5,
-              ),
-            ),
-          ),
-          FilledButton(
-            onPressed: _isSaving ? null : _saveListing,
-            style: FilledButton.styleFrom(
-              backgroundColor: palette.primary,
-              foregroundColor: palette.onPrimary,
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-            ),
-            child: const Text(
-              'Save Now',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildVisibilityControlsCard(
-    _SetupPalette palette, {
-    required bool isReadOnly,
-  }) {
-    return _card(
-      palette,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _sectionHeader(
-            palette,
-            icon: Icons.tune_rounded,
-            title: 'Visibility & Admission Controls',
-          ),
-          const SizedBox(height: 6),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            value: _isPublished,
-            onChanged:
-                isReadOnly ? null : (v) => setState(() => _isPublished = v),
-            title: Text(
-              'Show My Library in Student App',
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 13.5,
-                color: palette.textPrimary,
-              ),
-            ),
-            subtitle: Text(
-              'Students nearby can discover your library by location',
-              style: TextStyle(fontSize: 12, color: palette.textSecondary),
-            ),
-          ),
-          SwitchListTile.adaptive(
-            key: const ValueKey('toggle-share-shifts'),
-            contentPadding: EdgeInsets.zero,
-            value: _shareShifts,
-            onChanged:
-                isReadOnly ? null : (v) => setState(() => _shareShifts = v),
-            title: Text(
-              'Set Shift (Show Shifts & Prices)',
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 13.5,
-                color: palette.textPrimary,
-              ),
-            ),
-            subtitle: Text(
-              'Auto-loads your Shifts and exact monthly fee for Student App',
-              style: TextStyle(fontSize: 12, color: palette.textSecondary),
-            ),
-          ),
-          if (_shareShifts) _buildOwnerShiftDropdown(palette),
-          SwitchListTile.adaptive(
-            key: const ValueKey('toggle-share-rooms'),
-            contentPadding: EdgeInsets.zero,
-            value: _shareRooms,
-            onChanged:
-                isReadOnly ? null : (v) => setState(() => _shareRooms = v),
-            title: Text(
-              'Set Room (Show Rooms & Vacant Seats)',
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 13.5,
-                color: palette.textPrimary,
-              ),
-            ),
-            subtitle: Text(
-              'Auto-loads your Rooms and vacant seats for Student selection',
-              style: TextStyle(fontSize: 12, color: palette.textSecondary),
-            ),
-          ),
-          if (_shareRooms) _buildOwnerRoomDropdown(palette),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            value: _acceptingRequests,
-            onChanged: (isReadOnly || !_isPublished)
-                ? null
-                : (v) => setState(() => _acceptingRequests = v),
-            title: Text(
-              'Accept Online Join Requests',
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 13.5,
-                color: palette.textPrimary,
-              ),
-            ),
-            subtitle: Text(
-              'Verified Student App users can request admission',
-              style: TextStyle(fontSize: 12, color: palette.textSecondary),
-            ),
-          ),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            value: _showSeatAvailability,
-            onChanged: isReadOnly
-                ? null
-                : (v) => setState(() => _showSeatAvailability = v),
-            title: Text(
-              'Show Live Vacant Seats Count',
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 13.5,
-                color: palette.textPrimary,
-              ),
-            ),
-            subtitle: Text(
-              'Currently ${_config.availableSeats} / ${_config.totalSeats} seats vacant',
-              style: TextStyle(fontSize: 12, color: palette.textSecondary),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLibraryDetailsCard(
-    BuildContext context,
-    _SetupPalette palette, {
-    required double availableWidth,
-    required bool isReadOnly,
-  }) {
-    return _card(
-      palette,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _sectionHeader(
-            palette,
-            icon: Icons.storefront_outlined,
-            title: 'Library Details Shown to Students',
-          ),
-          const SizedBox(height: 12),
-          _field(
-            palette,
-            controller: _nameController,
-            label: 'Library Name *',
-            enabled: !isReadOnly,
-          ),
-          const SizedBox(height: 12),
-          _field(
-            palette,
-            controller: _descController,
-            label: 'About / Highlights',
-            maxLines: 2,
-            enabled: !isReadOnly,
-          ),
-          const SizedBox(height: 12),
-          _field(
-            palette,
-            controller: _addressController,
-            label: 'Street Address / Landmark',
-            enabled: !isReadOnly,
-          ),
-          const SizedBox(height: 12),
-          _responsivePair(
-            context: context,
-            availableWidth: availableWidth,
-            first: _field(
-              palette,
-              controller: _cityController,
-              label: 'City / Town *',
-              enabled: !isReadOnly,
-            ),
-            second: _field(
-              palette,
-              controller: _pincodeController,
-              label: 'PIN Code',
-              keyboardType: TextInputType.number,
-              enabled: !isReadOnly,
-            ),
-          ),
-          const SizedBox(height: 12),
-          _responsivePair(
-            context: context,
-            availableWidth: availableWidth,
-            first: _field(
-              palette,
-              controller: _stateController,
-              label: 'State',
-              enabled: !isReadOnly,
-            ),
-            second: _field(
-              palette,
-              controller: _phoneController,
-              label: 'Inquiry Phone',
-              keyboardType: TextInputType.phone,
-              enabled: !isReadOnly,
-            ),
-          ),
-          const SizedBox(height: 12),
-          _responsivePair(
-            context: context,
-            availableWidth: availableWidth,
-            firstFlex: 3,
-            secondFlex: 2,
-            first: _field(
-              palette,
-              controller: _timingsController,
-              label: 'Opening Hours',
-              enabled: !isReadOnly,
-            ),
-            second: _field(
-              palette,
-              controller: _feeController,
-              label: 'Starting Fee (₹/mo)',
-              keyboardType: TextInputType.number,
-              enabled: !isReadOnly,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildGpsLocationCard(
-    BuildContext context,
-    _SetupPalette palette, {
-    required double availableWidth,
-    required bool isReadOnly,
-  }) {
-    final hasGps = double.tryParse(_latController.text.trim()) != null &&
-        double.tryParse(_lngController.text.trim()) != null;
-
-    return _card(
-      palette,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.location_on_outlined,
-                size: 19,
-                color: hasGps ? palette.successText : palette.accentIcon,
-              ),
-              const SizedBox(width: 6),
-              const Expanded(
-                child: Text(
-                  'GPS Location (For Nearby Search)',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
-                ),
-              ),
-              const SizedBox(width: 6),
-              TextButton.icon(
-                onPressed: (isReadOnly || _isDetectingGps)
-                    ? null
-                    : _detectCurrentLocation,
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  foregroundColor: palette.primary,
-                ),
-                icon: _isDetectingGps
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.my_location_rounded, size: 17),
-                label: Text(_isDetectingGps ? 'Detecting...' : 'Detect GPS'),
+                onTap: () => Navigator.pop(sheetCtx, ImageSource.camera),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          _responsivePair(
-            context: context,
-            availableWidth: availableWidth,
-            first: _field(
-              palette,
-              controller: _latController,
-              label: 'Latitude',
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-                signed: true,
-              ),
-              enabled: !isReadOnly,
-            ),
-            second: _field(
-              palette,
-              controller: _lngController,
-              label: 'Longitude',
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-                signed: true,
-              ),
-              enabled: !isReadOnly,
-            ),
-          ),
-          if (!hasGps) ...[
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: palette.warningBg,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: palette.warningBorder),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.info_outline_rounded,
-                    size: 16,
-                    color: palette.warningText,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Stand at your library and tap Detect GPS so students turning on Location find you first.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: palette.warningText,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFacilitiesCard(
-    _SetupPalette palette, {
-    required bool isReadOnly,
-  }) {
-    return _card(
-      palette,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _sectionHeader(
-            palette,
-            icon: Icons.verified_user_outlined,
-            title: 'Facilities',
-            trailing: Text(
-              '${_selectedFacilities.length} selected',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: palette.textSecondary,
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: StudentAppSetupConfig.facilityCatalog.map((facility) {
-              final selected = _selectedFacilities.contains(facility);
-              final icon = _facilityIcons[facility] ??
-                  Icons.check_circle_outline_rounded;
-              return FilterChip(
-                avatar: Icon(
-                  icon,
-                  size: 16,
-                  color: selected ? palette.primary : palette.textSecondary,
-                ),
-                label: Text(facility),
-                selected: selected,
-                selectedColor: palette.softAccentBg,
-                checkmarkColor: palette.primary,
-                side: BorderSide(
-                  color: selected ? palette.primary : palette.cardBorder,
-                ),
-                onSelected: isReadOnly
-                    ? null
-                    : (val) {
-                        setState(() {
-                          if (val) {
-                            _selectedFacilities.add(facility);
-                          } else {
-                            _selectedFacilities.remove(facility);
-                          }
-                        });
-                      },
-              );
-            }).toList(growable: false),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPrimarySaveButton(
-    _SetupPalette palette, {
-    required bool isReadOnly,
-  }) {
-    return SizedBox(
-      width: double.infinity,
-      height: 52,
-      child: FilledButton.icon(
-        key: const ValueKey('save-student-app-listing-button'),
-        onPressed: (isReadOnly || _isSaving) ? null : _saveListing,
-        icon: _isSaving
-            ? SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: palette.onPrimary,
-                ),
-              )
-            : const Icon(Icons.publish_rounded),
-        label: Text(
-          _isSaving
-              ? 'Saving...'
-              : (_isPublished
-                  ? 'Save & Publish to Student App'
-                  : 'Save Settings'),
-          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5),
-        ),
-        style: FilledButton.styleFrom(
-          backgroundColor: palette.primary,
-          foregroundColor: palette.onPrimary,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
         ),
       ),
     );
+    if (source == null || !mounted) return;
+
+    setState(() => _isUploadingPhoto = true);
+    refreshSheet();
+    try {
+      final url = widget.pickAndUploadPhotoFn != null
+          ? await widget.pickAndUploadPhotoFn!(source)
+          : await _defaultPickAndUploadPhoto(source);
+      if (!mounted) return;
+      final cleanUrl = url?.trim() ?? '';
+      if (cleanUrl.isNotEmpty && !_photoUrls.contains(cleanUrl)) {
+        setState(() {
+          _photoUrls = <String>[..._photoUrls, cleanUrl]
+              .take(_maxLibraryPhotos)
+              .toList(growable: false);
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        _showMsg(friendlyErrorMessage(e, fallback: 'Could not upload photo.'));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isUploadingPhoto = false);
+        refreshSheet();
+      }
+    }
   }
 
-  Widget _buildRequestsTab(_SetupPalette palette, {required bool isReadOnly}) {
-    final pendingCount = _requests.where((r) => r.isPending).length;
-    final approvedCount = _requests.where((r) => r.isApproved).length;
-    final rejectedCount = _requests.where((r) => r.isRejected).length;
-
-    final countFor = <String, int>{
-      'pending': pendingCount,
-      'approved': approvedCount,
-      'rejected': rejectedCount,
-      'all': _requests.length,
-    };
-
-    final filtered = _requests.where((r) {
-      if (_requestFilter == 'all') return true;
-      return r.status.toLowerCase() == _requestFilter;
-    }).toList(growable: false);
-
-    return RefreshIndicator(
-      onRefresh: _loadAll,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final isWide = constraints.maxWidth >= 760;
-          final horizPad = constraints.maxWidth < 360 ? 12.0 : 16.0;
-          final maxWidth = isWide ? 1080.0 : 640.0;
-
-          return Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxWidth),
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(horizPad, 14, horizPad, 32),
-                children: [
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children:
-                          ['pending', 'approved', 'rejected', 'all'].map((key) {
-                        final selected = _requestFilter == key;
-                        final count = countFor[key] ?? 0;
-                        final label =
-                            '${key[0].toUpperCase()}${key.substring(1)}${count > 0 ? ' ($count)' : ''}';
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            label: Text(label),
-                            selected: selected,
-                            selectedColor: palette.softAccentBg,
-                            onSelected: (_) =>
-                                setState(() => _requestFilter = key),
-                          ),
-                        );
-                      }).toList(growable: false),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (filtered.isEmpty)
-                    _card(
-                      palette,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 28),
-                        child: Column(
-                          children: [
-                            CircleAvatar(
-                              radius: 28,
-                              backgroundColor: palette.softAccentBg,
-                              child: Icon(
-                                Icons.inbox_rounded,
-                                size: 30,
-                                color: palette.accentIcon,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              'No $_requestFilter join requests',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 15,
-                                color: palette.textPrimary,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'When students request to join from Suneha Student App, they will appear here.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: palette.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else if (isWide)
-                    Wrap(
-                      spacing: 14,
-                      runSpacing: 14,
-                      children: filtered.map((req) {
-                        final cardWidth =
-                            (constraints.maxWidth.clamp(0.0, maxWidth) -
-                                    (horizPad * 2) -
-                                    14) /
-                                2;
-                        return SizedBox(
-                          width: cardWidth,
-                          child: _buildRequestCard(
-                            context,
-                            palette,
-                            req,
-                            cardWidth: cardWidth,
-                            isReadOnly: isReadOnly,
-                          ),
-                        );
-                      }).toList(growable: false),
-                    )
-                  else
-                    ...filtered.map(
-                      (req) => Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: _buildRequestCard(
-                          context,
-                          palette,
-                          req,
-                          cardWidth: constraints.maxWidth - (horizPad * 2) - 32,
-                          isReadOnly: isReadOnly,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  void _showStudentPhotoPreview(
-    _SetupPalette palette,
-    OwnerJoinRequestItem req,
-  ) {
-    if (req.studentPhotoUrl.trim().isEmpty) return;
-    showDialog<void>(
+  Future<void> _openEditProfileSheet(
+    DirectoryUiPalette palette, {
+    required bool isReadOnly,
+  }) async {
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: palette.cardBg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        req.studentName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 15.5,
-                          color: palette.textPrimary,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: InteractiveViewer(
-                    child: Image.network(
-                      req.studentPhotoUrl,
-                      height: 300,
-                      width: double.infinity,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Icon(Icons.broken_image_outlined, size: 48),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+      isScrollControlled: true,
+      backgroundColor: palette.cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-    );
-  }
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+          final sheetWidth =
+              (MediaQuery.sizeOf(ctx).width - 40).clamp(240.0, 560.0);
+          final tileWidth = sheetWidth < 360
+              ? ((sheetWidth - 10) / 2).clamp(96.0, 146.0)
+              : 112.0;
 
-  Widget _buildRequestCard(
-    BuildContext context,
-    _SetupPalette palette,
-    OwnerJoinRequestItem req, {
-    required double cardWidth,
-    required bool isReadOnly,
-  }) {
-    final statusColor = req.isApproved
-        ? palette.successText
-        : req.isRejected
-            ? palette.dangerText
-            : palette.warningText;
-    final statusBg = req.isApproved
-        ? palette.successBg
-        : req.isRejected
-            ? palette.dangerBg
-            : palette.warningBg;
-
-    return _card(
-      palette,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                onTap: req.studentPhotoUrl.isNotEmpty
-                    ? () => _showStudentPhotoPreview(palette, req)
-                    : null,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    CircleAvatar(
-                      radius: 24,
-                      backgroundColor: palette.softAccentBg,
-                      backgroundImage: req.studentPhotoUrl.isNotEmpty
-                          ? NetworkImage(req.studentPhotoUrl)
-                          : null,
-                      child: req.studentPhotoUrl.isEmpty
-                          ? Icon(
-                              Icons.person_rounded,
-                              color: palette.accentIcon,
-                            )
-                          : null,
-                    ),
-                    if (req.studentPhotoUrl.isNotEmpty)
-                      Positioned(
-                        right: -2,
-                        bottom: -2,
-                        child: Container(
-                          padding: const EdgeInsets.all(2.5),
-                          decoration: BoxDecoration(
-                            color: palette.primary,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: palette.cardBg,
-                              width: 1.5,
-                            ),
-                          ),
-                          child: Icon(
-                            Icons.zoom_in_rounded,
-                            size: 11,
-                            color: palette.onPrimary,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, 12, 20, 18 + bottomInset),
+              child: SingleChildScrollView(
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    _sheetHandle(palette),
                     Text(
-                      req.studentName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                      'Edit Public Library Profile',
                       style: TextStyle(
+                        fontSize: 17.5,
                         fontWeight: FontWeight.w900,
-                        fontSize: 15.5,
                         color: palette.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'App ID: ${req.globalStudentCode.isEmpty ? 'Student' : req.globalStudentCode} · ${req.studentPhone}',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: palette.textSecondary,
-                        fontWeight: FontWeight.w600,
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Library Photos (Optional)',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${_photoUrls.length}/$_maxLibraryPhotos',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: palette.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (int i = 0; i < _photoUrls.length; i++)
+                          _buildPhotoTile(
+                            palette,
+                            url: _photoUrls[i],
+                            index: i,
+                            width: tileWidth,
+                            isReadOnly: isReadOnly,
+                            onSetCover: () {
+                              final chosen = _photoUrls[i];
+                              setState(() {
+                                _photoUrls = <String>[
+                                  chosen,
+                                  ..._photoUrls.where((u) => u != chosen),
+                                ];
+                              });
+                              setSheetState(() {});
+                            },
+                            onRemove: () {
+                              setState(() {
+                                _photoUrls = List<String>.from(_photoUrls)
+                                  ..removeAt(i);
+                              });
+                              setSheetState(() {});
+                            },
+                          ),
+                        if (_photoUrls.length < _maxLibraryPhotos &&
+                            !isReadOnly)
+                          SizedBox(
+                            width: tileWidth,
+                            height: 88,
+                            child: Material(
+                              color: palette.inputFill,
+                              borderRadius: BorderRadius.circular(14),
+                              child: InkWell(
+                                key: const ValueKey('add-library-photo-button'),
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: _isUploadingPhoto
+                                    ? null
+                                    : () => _pickAndAddPhoto(
+                                          palette,
+                                          () => setSheetState(() {}),
+                                        ),
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: palette.softAccentBorder,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      if (_isUploadingPhoto)
+                                        SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: palette.primary,
+                                          ),
+                                        )
+                                      else
+                                        Icon(
+                                          Icons.add_a_photo_outlined,
+                                          size: 20,
+                                          color: palette.primary,
+                                        ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        _isUploadingPhoto
+                                            ? 'Uploading...'
+                                            : 'Add Photo',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          color: palette.primary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    _field(
+                      palette,
+                      controller: _nameController,
+                      label: 'Library Name *',
+                      icon: Icons.storefront_outlined,
+                      enabled: !isReadOnly,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 12),
+                    _field(
+                      palette,
+                      controller: _descController,
+                      label: 'About Your Library',
+                      hint:
+                          'Quiet study environment, separate cabins, RO water',
+                      icon: Icons.notes_rounded,
+                      maxLines: 2,
+                      enabled: !isReadOnly,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 12),
+                    _field(
+                      palette,
+                      controller: _addressController,
+                      label: 'Complete Address',
+                      icon: Icons.place_outlined,
+                      enabled: !isReadOnly,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 12),
+                    buildResponsiveFieldPair(
+                      ctx,
+                      availableWidth: sheetWidth,
+                      first: _field(
+                        palette,
+                        controller: _cityController,
+                        label: 'City / District *',
+                        icon: Icons.location_city_outlined,
+                        enabled: !isReadOnly,
+                        onChanged: (_) => setState(() {}),
+                      ),
+                      second: _field(
+                        palette,
+                        controller: _pincodeController,
+                        label: 'PIN Code',
+                        icon: Icons.pin_drop_outlined,
+                        keyboardType: TextInputType.number,
+                        enabled: !isReadOnly,
+                        onChanged: (_) => setState(() {}),
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    buildResponsiveFieldPair(
+                      ctx,
+                      availableWidth: sheetWidth,
+                      first: _field(
+                        palette,
+                        controller: _stateController,
+                        label: 'State',
+                        icon: Icons.map_outlined,
+                        enabled: !isReadOnly,
+                        onChanged: (_) => setState(() {}),
+                      ),
+                      second: _field(
+                        palette,
+                        controller: _phoneController,
+                        label: 'Inquiry Phone',
+                        icon: Icons.phone_outlined,
+                        keyboardType: TextInputType.phone,
+                        enabled: !isReadOnly,
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    buildResponsiveFieldPair(
+                      ctx,
+                      availableWidth: sheetWidth,
+                      firstFlex: 3,
+                      secondFlex: 2,
+                      first: _field(
+                        palette,
+                        controller: _timingsController,
+                        label: 'Opening & Closing Time',
+                        icon: Icons.schedule_rounded,
+                        enabled: !isReadOnly,
+                        onChanged: (_) => setState(() {}),
+                      ),
+                      second: _field(
+                        palette,
+                        controller: _feeController,
+                        label: 'Monthly Fees (₹)',
+                        icon: Icons.currency_rupee_rounded,
+                        keyboardType: TextInputType.number,
+                        enabled: !isReadOnly,
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            'Facilities (${_selectedFacilities.length})',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: (isReadOnly || _isDetectingGps)
+                                ? null
+                                : () async {
+                                    await _detectCurrentCoords();
+                                    if (sheetCtx.mounted) setSheetState(() {});
+                                  },
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: Icon(
+                              Icons.my_location_rounded,
+                              size: 16,
+                              color: palette.primary,
+                            ),
+                            label: Text(
+                              _isDetectingGps
+                                  ? 'Detecting...'
+                                  : ((_lat != null && _lng != null)
+                                      ? 'GPS Pinned ✓'
+                                      : 'Pin Library GPS'),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children:
+                          StudentAppSetupConfig.facilityCatalog.map((facility) {
+                        final selected = _selectedFacilities.contains(facility);
+                        final icon = _facilityIcons[facility] ??
+                            Icons.check_circle_outline_rounded;
+                        return FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(
+                            icon,
+                            size: 15,
+                            color: selected
+                                ? palette.primary
+                                : palette.textSecondary,
+                          ),
+                          label: Text(
+                            facility,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          selected: selected,
+                          selectedColor: palette.softAccentBg,
+                          checkmarkColor: palette.primary,
+                          side: BorderSide(
+                            color:
+                                selected ? palette.primary : palette.cardBorder,
+                          ),
+                          onSelected: isReadOnly
+                              ? null
+                              : (val) {
+                                  setState(() {
+                                    if (val) {
+                                      _selectedFacilities.add(facility);
+                                    } else {
+                                      _selectedFacilities.remove(facility);
+                                    }
+                                  });
+                                  setSheetState(() {});
+                                },
+                        );
+                      }).toList(growable: false),
+                    ),
+                    const SizedBox(height: 12),
+                    Divider(height: 1, color: palette.cardBorder),
+                    SwitchListTile.adaptive(
+                      key: const ValueKey('toggle-share-shifts'),
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: palette.onPrimary,
+                      activeTrackColor: palette.primary,
+                      title: Text(
+                        'Show Shifts & Fees',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '${_config.shiftOptions.length} active shifts synced',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                      value: _shareShifts,
+                      onChanged: isReadOnly
+                          ? null
+                          : (v) {
+                              setState(() => _shareShifts = v);
+                              setSheetState(() {});
+                            },
+                    ),
+                    SwitchListTile.adaptive(
+                      key: const ValueKey('toggle-share-rooms'),
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: palette.onPrimary,
+                      activeTrackColor: palette.primary,
+                      title: Text(
+                        'Show Rooms & Available Seats',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '${_config.roomOptions.length} rooms synced',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                      value: _shareRooms,
+                      onChanged: isReadOnly
+                          ? null
+                          : (v) {
+                              setState(() => _shareRooms = v);
+                              setSheetState(() {});
+                            },
+                    ),
+                    SwitchListTile.adaptive(
+                      key: const ValueKey('toggle-show-seats-count'),
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: palette.onPrimary,
+                      activeTrackColor: palette.primary,
+                      title: Text(
+                        'Show Live Available Seats',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Currently ${_config.availableSeats} / ${_config.totalSeats} seats vacant',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                      value: _showSeatAvailability,
+                      onChanged: isReadOnly
+                          ? null
+                          : (v) {
+                              setState(() => _showSeatAvailability = v);
+                              setSheetState(() {});
+                            },
+                    ),
+                    if (!isReadOnly) ...[
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: FilledButton(
+                          key: const ValueKey('save-profile-sheet-button'),
+                          onPressed: _isSaving
+                              ? null
+                              : () async {
+                                  final ok = await _saveListing();
+                                  if (ok && sheetCtx.mounted) {
+                                    Navigator.pop(sheetCtx);
+                                  }
+                                },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: palette.primary,
+                            foregroundColor: palette.onPrimary,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: Text(
+                            _isSaving ? 'Saving...' : 'Save Profile',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: statusBg,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  req.status.toUpperCase(),
-                  style: TextStyle(
-                    color: statusColor,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 11,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (req.studentEmail.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              req.studentEmail,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: palette.textSecondary),
             ),
-          ],
-          if (req.fatherName.isNotEmpty || req.address.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              [
-                if (req.fatherName.isNotEmpty) 'S/o ${req.fatherName}',
-                if (req.gender.isNotEmpty) req.gender,
-                if (req.address.isNotEmpty) req.address,
-              ].join(' · '),
-              style: TextStyle(fontSize: 12, color: palette.textSecondary),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: palette.softAccentBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: palette.softAccentBorder),
-                ),
-                child: Text(
-                  'Shift: ${req.requestedShift}${req.requestedFee != null ? ' · ₹${req.requestedFee}/mo' : ''}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: palette.accentText,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              if (req.requestedSeatNumber.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.successBg,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: palette.successBorder),
-                  ),
-                  child: Text(
-                    '${req.requestedRoomName.isNotEmpty ? '${req.requestedRoomName} · ' : ''}Seat ${req.requestedSeatNumber}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: palette.successText,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          if (req.notes.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Note: ${req.notes}',
-              style: TextStyle(fontSize: 12, color: palette.textPrimary),
-            ),
-          ],
-          if (req.isApproved && req.assignedStudentCode.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Admitted: ${req.assignedStudentCode}${req.assignedSeatNumber.isNotEmpty ? ' · Seat ${req.assignedSeatNumber}' : ''}',
-              style: TextStyle(
-                color: palette.successText,
-                fontWeight: FontWeight.w800,
-                fontSize: 12.5,
-              ),
-            ),
-          ],
-          if (req.isRejected && req.ownerNote.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Reason: ${req.ownerNote}',
-              style: TextStyle(
-                color: palette.dangerText,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-          if (req.isPending && !isReadOnly) ...[
-            const SizedBox(height: 12),
-            _responsivePair(
-              context: context,
-              availableWidth: cardWidth,
-              firstFlex: 1,
-              secondFlex: 2,
-              first: SizedBox(
-                height: 44,
-                child: OutlinedButton(
-                  onPressed: _isBusyRequest ? null : () => _onRejectTap(req),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: palette.dangerText,
-                    side: BorderSide(color: palette.dangerBorder),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  child: const Text('Reject'),
-                ),
-              ),
-              second: SizedBox(
-                height: 44,
-                child: FilledButton.icon(
-                  key: ValueKey('approve-request-${req.id}'),
-                  onPressed: _isBusyRequest ? null : () => _onApproveTap(req),
-                  icon: const Icon(
-                    Icons.check_circle_outline_rounded,
-                    size: 18,
-                  ),
-                  label: Text(
-                    req.hasDirectSeatSelection
-                        ? 'Approve (${req.requestedSeatNumber})'
-                        : 'Approve & Admit',
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xff16a34a),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ],
+          );
+        },
       ),
     );
   }
 
-  Widget _buildOwnerShiftDropdown(_SetupPalette palette) {
-    final shifts = _config.shiftOptions;
-    if (shifts.isEmpty) {
-      return Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: palette.warningBg,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: palette.warningBorder),
-        ),
-        child: Text(
-          'No shifts found yet. Add shifts in Dashboard → Shifts first so they appear automatically here.',
-          style: TextStyle(
-            fontSize: 12,
-            color: palette.warningText,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      );
-    }
-
-    final currentVal = shifts.any((s) => s.id == _selectedPreviewShiftId)
-        ? _selectedPreviewShiftId
-        : shifts.first.id;
-    final selectedShift = shifts.firstWhere(
-      (s) => s.id == currentVal,
-      orElse: () => shifts.first,
-    );
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: palette.softAccentBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: palette.softAccentBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          DropdownButtonFormField<String>(
-            key: const ValueKey('owner-shifts-dropdown'),
-            initialValue: currentVal,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: 'Added Shifts Shown in Student App (${shifts.length})',
-              filled: true,
-              fillColor: palette.cardBg,
-              isDense: true,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            items: shifts.map((s) {
-              final feeTxt =
-                  s.monthlyFee != null ? ' · ₹${s.monthlyFee}/mo' : '';
-              final timingTxt = s.timings.isNotEmpty ? ' (${s.timings})' : '';
-              return DropdownMenuItem<String>(
-                value: s.id,
-                child: Text(
-                  '${s.shiftName}$timingTxt$feeTxt',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
-                ),
-              );
-            }).toList(growable: false),
-            onChanged: (v) => setState(() => _selectedPreviewShiftId = v),
-          ),
-          const SizedBox(height: 8),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: shifts.map((s) {
-                final selected = s.id == currentVal;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => setState(() => _selectedPreviewShiftId = s.id),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: selected ? palette.primary : palette.cardBg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color:
-                              selected ? palette.primary : palette.cardBorder,
-                        ),
-                      ),
-                      child: Text(
-                        '${s.shiftName}${s.monthlyFee != null ? ' · ₹${s.monthlyFee}' : ''}',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          color: selected
-                              ? palette.onPrimary
-                              : palette.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(growable: false),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            selectedShift.monthlyFee != null
-                ? 'Selected Shift Price: ₹${selectedShift.monthlyFee} / ${selectedShift.billingCycleDays} days'
-                : 'Cycle: ${selectedShift.billingCycleDays} days (configure shift monthly fee in Shifts)',
-            style: TextStyle(
-              fontSize: 11.5,
-              color: palette.accentText,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOwnerRoomDropdown(_SetupPalette palette) {
-    final rooms = _config.roomOptions;
-    if (rooms.isEmpty) {
-      return Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: palette.warningBg,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: palette.warningBorder),
-        ),
-        child: Text(
-          'No rooms found yet. Add rooms & seats from Dashboard → Seats first.',
-          style: TextStyle(
-            fontSize: 12,
-            color: palette.warningText,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      );
-    }
-
-    final currentVal = rooms.any((r) => r.id == _selectedPreviewRoomId)
-        ? _selectedPreviewRoomId
-        : rooms.first.id;
-    final selectedRoom = rooms.firstWhere(
-      (r) => r.id == currentVal,
-      orElse: () => rooms.first,
-    );
-    final vacantForSelectedShift =
-        selectedRoom.vacantForShift(_selectedPreviewShiftId);
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: palette.softAccentBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: palette.softAccentBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          DropdownButtonFormField<String>(
-            key: const ValueKey('owner-rooms-dropdown'),
-            initialValue: currentVal,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: 'Added Rooms & Free Seats (${rooms.length})',
-              filled: true,
-              fillColor: palette.cardBg,
-              isDense: true,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            items: rooms.map((r) {
-              final freeCount = r.vacantForShift(_selectedPreviewShiftId);
-              final codeTxt = r.roomCode.isNotEmpty ? ' (${r.roomCode})' : '';
-              return DropdownMenuItem<String>(
-                value: r.id,
-                child: Text(
-                  '${r.roomName}$codeTxt · $freeCount / ${r.totalSeats} free',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
-                ),
-              );
-            }).toList(growable: false),
-            onChanged: (v) => setState(() => _selectedPreviewRoomId = v),
-          ),
-          const SizedBox(height: 8),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: rooms.map((r) {
-                final freeCount = r.vacantForShift(_selectedPreviewShiftId);
-                final selected = r.id == currentVal;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => setState(() => _selectedPreviewRoomId = r.id),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: selected ? palette.primary : palette.cardBg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color:
-                              selected ? palette.primary : palette.cardBorder,
-                        ),
-                      ),
-                      child: Text(
-                        '${r.roomName} · $freeCount/${r.totalSeats} free',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          color: selected
-                              ? palette.onPrimary
-                              : palette.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(growable: false),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '$vacantForSelectedShift vacant seat(s) in ${selectedRoom.roomName} available for students to select',
-            style: TextStyle(
-              fontSize: 11.5,
-              color: palette.accentText,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildEntitlementBanner(
-    _SetupPalette palette, {
-    required bool planMissingFeature,
+  Widget _buildPhotoTile(
+    DirectoryUiPalette palette, {
+    required String url,
+    required int index,
+    required double width,
+    required bool isReadOnly,
+    required VoidCallback onSetCover,
+    required VoidCallback onRemove,
   }) {
-    final planLabel =
-        _config.planName.isEmpty ? 'current plan' : _config.planName;
-    final title = planMissingFeature
-        ? 'Plan Upgrade Required for Student App'
-        : 'Subscription Expired — Listing Auto-Hidden';
-    final subtitle = planMissingFeature
-        ? 'Suneha Student App listing is not included in $planLabel. Upgrade to a plan with Student App access. All your library details stay safe.'
-        : 'Your library is temporarily hidden from Student App search. All your details are safely saved and will automatically reappear as soon as you renew.';
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: planMissingFeature ? palette.softAccentBg : palette.warningBg,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: planMissingFeature
-              ? palette.softAccentBorder
-              : palette.warningBorder,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final isCover = index == 0;
+    return SizedBox(
+      width: width,
+      height: 88,
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                planMissingFeature
-                    ? Icons.workspace_premium_rounded
-                    : Icons.lock_clock_rounded,
-                color: planMissingFeature
-                    ? palette.accentIcon
-                    : palette.warningText,
+          Container(
+            decoration: BoxDecoration(
+              color: palette.inputFill,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: isCover ? palette.primary : palette.cardBorder,
+                width: isCover ? 2 : 1,
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12.5),
+              child: Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Center(
+                  child: Icon(
+                    Icons.local_library_outlined,
+                    size: 24,
+                    color: palette.accentIcon,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 6,
+            bottom: 6,
+            child: isCover
+                ? Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: palette.primary,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'COVER',
                       style: TextStyle(
+                        fontSize: 9.5,
                         fontWeight: FontWeight.w900,
-                        fontSize: 13.5,
-                        color: planMissingFeature
-                            ? palette.accentText
-                            : palette.warningText,
+                        color: palette.onPrimary,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: planMissingFeature
-                            ? palette.accentText
-                            : palette.warningText,
-                      ),
-                    ),
-                  ],
+                  )
+                : (!isReadOnly
+                    ? InkWell(
+                        key: ValueKey('set-cover-photo-$index'),
+                        onTap: onSetCover,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.68),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'Set Cover',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink()),
+          ),
+          if (!isReadOnly)
+            Positioned(
+              top: 4,
+              right: 4,
+              child: InkWell(
+                key: ValueKey('remove-library-photo-$index'),
+                onTap: onRemove,
+                customBorder: const CircleBorder(),
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.68),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.close_rounded,
+                    size: 14,
+                    color: Colors.white,
+                  ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton.icon(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const SubscriptionPlanScreen(),
-                  ),
-                );
-              },
-              style: FilledButton.styleFrom(
-                backgroundColor:
-                    planMissingFeature ? palette.primary : palette.warningText,
-                foregroundColor: Colors.white,
-              ),
-              icon: const Icon(Icons.upgrade_rounded, size: 17),
-              label: Text(planMissingFeature ? 'View Plans' : 'Renew Plan'),
             ),
-          ),
         ],
       ),
     );
   }
 
-  Widget _buildStudentAppPreviewCard(
-    _SetupPalette palette, {
-    bool showSectionHeader = false,
-  }) {
+  void _openPreviewSheet(DirectoryUiPalette palette) {
     final name = _nameController.text.trim().isEmpty
         ? 'Your Library Name'
         : _nameController.text.trim();
@@ -2619,34 +1030,675 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
       if (_addressController.text.trim().isNotEmpty)
         _addressController.text.trim(),
       if (_cityController.text.trim().isNotEmpty) _cityController.text.trim(),
+      if (_stateController.text.trim().isNotEmpty) _stateController.text.trim(),
       if (_pincodeController.text.trim().isNotEmpty)
         _pincodeController.text.trim(),
     ].join(', ');
     final fee = int.tryParse(_feeController.text.trim());
-    final hasGps = double.tryParse(_latController.text.trim()) != null &&
-        double.tryParse(_lngController.text.trim()) != null;
     final canAppear = _isPublished &&
         _config.subscriptionActive &&
         _config.planIncludesStudentApp;
 
-    return _card(
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: palette.cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _sheetHandle(palette),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Suneha Student Preview',
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w900,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: canAppear ? palette.successBg : palette.warningBg,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      canAppear ? 'PUBLISHED' : 'DRAFT',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w900,
+                        color: canAppear
+                            ? palette.successText
+                            : palette.warningText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              buildDirectoryCard(
+                palette,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _libraryAvatar(palette, size: 54),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 15.5,
+                                  color: palette.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                locationParts.isEmpty
+                                    ? 'Add complete address in Public Library Profile'
+                                    : locationParts,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: palette.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_descController.text.trim().isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _descController.text.trim(),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (fee != null && fee > 0)
+                          Chip(
+                            label: Text('₹$fee / month',
+                                style: const TextStyle(fontSize: 11.5)),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        Chip(
+                          label: Text(_timingsController.text.trim(),
+                              style: const TextStyle(fontSize: 11.5)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        if (_showSeatAvailability)
+                          Chip(
+                            label: Text(
+                              '${_config.availableSeats} / ${_config.totalSeats} seats free',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                      ],
+                    ),
+                    if (_selectedFacilities.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: _selectedFacilities
+                            .take(6)
+                            .map(
+                              (f) => Chip(
+                                label: Text(f,
+                                    style: const TextStyle(fontSize: 11)),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            )
+                            .toList(growable: false),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openRequestsScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StudentRequestsScreen(
+          isReadOnlyOverride: widget.isReadOnlyOverride,
+          loadRequestsFn: widget.loadRequestsFn,
+          approveRequestFn: widget.approveRequestFn,
+          quickApproveRequestFn: widget.quickApproveRequestFn,
+          rejectRequestFn: widget.rejectRequestFn,
+          loadLinkableStudentsFn: widget.loadLinkableStudentsFn,
+          admitNewStudentFn: widget.admitNewStudentFn,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.initialTabIndex == 1) {
+      return StudentRequestsScreen(
+        isReadOnlyOverride: widget.isReadOnlyOverride,
+        loadRequestsFn: widget.loadRequestsFn,
+        approveRequestFn: widget.approveRequestFn,
+        quickApproveRequestFn: widget.quickApproveRequestFn,
+        rejectRequestFn: widget.rejectRequestFn,
+        loadLinkableStudentsFn: widget.loadLinkableStudentsFn,
+        admitNewStudentFn: widget.admitNewStudentFn,
+      );
+    }
+
+    final palette = DirectoryUiPalette.of(context);
+    final isReadOnly = _effectiveReadOnly(context);
+
+    return Scaffold(
+      backgroundColor: palette.pageBg,
+      appBar: AppBar(
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        backgroundColor: palette.appBarBg,
+        foregroundColor: palette.headerForeground,
+        surfaceTintColor: Colors.transparent,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Student App',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+            ),
+            Text(
+              'Connect your library with students',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: palette.headerForeground.withValues(alpha: 0.88),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            key: const ValueKey('student-app-requests-bell'),
+            tooltip: 'Student Requests',
+            onPressed: _openRequestsScreen,
+            icon: const Icon(Icons.notifications_outlined),
+          ),
+        ],
+      ),
+      bottomNavigationBar: (!_isLoading && _loadError == null)
+          ? _buildStickyBottomBar(palette, isReadOnly: isReadOnly)
+          : null,
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : (_loadError != null
+              ? buildDirectoryErrorState(
+                  palette,
+                  message: _loadError!,
+                  onRetry: _loadSetup,
+                )
+              : _buildBody(palette, isReadOnly: isReadOnly)),
+    );
+  }
+
+  Widget _buildStickyBottomBar(
+    DirectoryUiPalette palette, {
+    required bool isReadOnly,
+  }) {
+    final String publishLabel;
+    final bool targetPublishOnTap;
+    if (_isSaving) {
+      publishLabel = 'Publishing...';
+      targetPublishOnTap = _isPublished;
+    } else if (_isPublished && !_hasUnsavedChanges) {
+      publishLabel = 'Published';
+      targetPublishOnTap = true;
+    } else if (_config.isPublished && !_isPublished) {
+      publishLabel = 'Save as Draft';
+      targetPublishOnTap = false;
+    } else {
+      publishLabel = 'Publish Library';
+      targetPublishOnTap = true;
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: palette.cardBg,
+        border: Border(top: BorderSide(color: palette.cardBorder)),
+        boxShadow: palette.isDark
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x0a0f172a),
+                  blurRadius: 12,
+                  offset: Offset(0, -3),
+                ),
+              ],
+      ),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        10,
+        16,
+        12 + MediaQuery.paddingOf(context).bottom,
+      ),
+      child: LayoutBuilder(
+        builder: (ctx, constraints) => buildResponsiveFieldPair(
+          ctx,
+          availableWidth: constraints.maxWidth,
+          firstFlex: 1,
+          secondFlex: 1,
+          first: SizedBox(
+            height: 48,
+            child: OutlinedButton.icon(
+              key: const ValueKey('preview-student-app-button'),
+              onPressed: () => _openPreviewSheet(palette),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: palette.primary,
+                side: BorderSide(color: palette.primary),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              icon: const Icon(Icons.visibility_outlined, size: 18),
+              label: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'Preview Student View',
+                  maxLines: 1,
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                ),
+              ),
+            ),
+          ),
+          second: SizedBox(
+            height: 48,
+            child: FilledButton.icon(
+              key: const ValueKey('save-student-app-listing-button'),
+              onPressed: (isReadOnly || _isSaving)
+                  ? null
+                  : () => _saveListing(forcePublished: targetPublishOnTap),
+              style: FilledButton.styleFrom(
+                backgroundColor: _isPublished && !_hasUnsavedChanges
+                    ? const Color(0xff16a34a)
+                    : palette.primary,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              icon: _isSaving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Icon(
+                      _isPublished && !_hasUnsavedChanges
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.publish_rounded,
+                      size: 18,
+                    ),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  publishLabel,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(
+    DirectoryUiPalette palette, {
+    required bool isReadOnly,
+  }) {
+    final planMissingFeature = !_config.planIncludesStudentApp;
+    final subExpired =
+        !_config.subscriptionActive || (widget.isReadOnlyOverride ?? false);
+
+    return RefreshIndicator(
+      onRefresh: _loadSetup,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 780;
+          final horizPad = constraints.maxWidth < 360 ? 12.0 : 16.0;
+          final maxWidth = isWide ? 1040.0 : 620.0;
+
+          return Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxWidth),
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(horizPad, 16, horizPad, 28),
+                children: [
+                  if (planMissingFeature || subExpired) ...[
+                    _buildEntitlementBanner(
+                      palette,
+                      planMissingFeature: planMissingFeature,
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  _buildWelcomeCard(palette),
+                  const SizedBox(height: 14),
+                  if (isWide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 5,
+                          child: Column(
+                            children: [
+                              _buildPublishingCard(
+                                palette,
+                                isReadOnly: isReadOnly,
+                              ),
+                              const SizedBox(height: 14),
+                              _buildJoiningSettingsCard(
+                                palette,
+                                isReadOnly: isReadOnly,
+                              ),
+                              const SizedBox(height: 14),
+                              _buildHowItWorksCard(palette),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          flex: 6,
+                          child: _buildPublicProfileCard(
+                            palette,
+                            isReadOnly: isReadOnly,
+                          ),
+                        ),
+                      ],
+                    )
+                  else ...[
+                    _buildPublishingCard(palette, isReadOnly: isReadOnly),
+                    const SizedBox(height: 14),
+                    _buildPublicProfileCard(palette, isReadOnly: isReadOnly),
+                    const SizedBox(height: 14),
+                    _buildJoiningSettingsCard(palette, isReadOnly: isReadOnly),
+                    const SizedBox(height: 14),
+                    _buildHowItWorksCard(palette),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildWelcomeCard(DirectoryUiPalette palette) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: palette.isDark
+            ? palette.primary.withValues(alpha: 0.14)
+            : const Color(0xfff0f6ff),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: palette.isDark
+              ? palette.primary.withValues(alpha: 0.35)
+              : const Color(0xffdbeafe),
+        ),
+        boxShadow: palette.isDark
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x0a2563eb),
+                  blurRadius: 14,
+                  offset: Offset(0, 4),
+                ),
+              ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Make Your Library Visible',
+                  style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w900,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  'Let students discover your library and send join requests through Suneha Student.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.38,
+                    fontWeight: FontWeight.w500,
+                    color: palette.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          _LibraryDiscoveryIllustration(
+            primary: palette.primary,
+            accent: palette.accentIcon,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPublishingCard(
+    DirectoryUiPalette palette, {
+    required bool isReadOnly,
+  }) {
+    final displayName = _nameController.text.trim().isEmpty
+        ? 'Your Library'
+        : _nameController.text.trim();
+    final isLive = _isPublished &&
+        _config.subscriptionActive &&
+        _config.planIncludesStudentApp;
+
+    return buildDirectoryCard(
+      palette,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _libraryAvatar(palette, size: 48),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      displayName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _config.libraryCode.isEmpty
+                                ? 'ID: Pending'
+                                : 'ID: ${_config.libraryCode}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                        ),
+                        if (_config.libraryCode.isNotEmpty) ...[
+                          const SizedBox(width: 4),
+                          InkWell(
+                            key: const ValueKey('copy-library-id-button'),
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () async {
+                              await Clipboard.setData(
+                                ClipboardData(text: _config.libraryCode),
+                              );
+                              if (!mounted) return;
+                              _showMsg(
+                                  'Library ID copied: ${_config.libraryCode}');
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(3),
+                              child: Icon(
+                                Icons.copy_rounded,
+                                size: 14.5,
+                                color: palette.primary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                key: const ValueKey('publishing-status-badge'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isLive ? palette.successBg : palette.warningBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color:
+                        isLive ? palette.successBorder : palette.warningBorder,
+                  ),
+                ),
+                child: Text(
+                  isLive ? 'Published' : 'Draft',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: isLive ? palette.successText : palette.warningText,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Divider(height: 22, color: palette.cardBorder),
+          SwitchListTile.adaptive(
+            key: const ValueKey('toggle-publish-library'),
+            contentPadding: EdgeInsets.zero,
+            activeThumbColor: palette.onPrimary,
+            activeTrackColor: palette.primary,
+            title: Text(
+              'Show Library in Suneha Student',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 13.5,
+                color: palette.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              _isPublished
+                  ? 'Students searching nearby can view your public listing'
+                  : 'Turn ON to make your library visible to nearby students',
+              style: TextStyle(fontSize: 12, color: palette.textSecondary),
+            ),
+            value: _isPublished,
+            onChanged:
+                isReadOnly ? null : (v) => setState(() => _isPublished = v),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPublicProfileCard(
+    DirectoryUiPalette palette, {
+    required bool isReadOnly,
+  }) {
+    final name = _nameController.text.trim();
+    final fullAddress = [
+      if (_addressController.text.trim().isNotEmpty)
+        _addressController.text.trim(),
+      if (_cityController.text.trim().isNotEmpty) _cityController.text.trim(),
+      if (_stateController.text.trim().isNotEmpty) _stateController.text.trim(),
+      if (_pincodeController.text.trim().isNotEmpty)
+        _pincodeController.text.trim(),
+    ].join(', ');
+    final fee = int.tryParse(_feeController.text.trim());
+    final hasGps = _lat != null && _lng != null;
+
+    return buildDirectoryCard(
       palette,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(
-                Icons.visibility_rounded,
-                size: 18,
-                color: palette.primary,
-              ),
+              Icon(Icons.storefront_outlined, size: 20, color: palette.primary),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  showSectionHeader
-                      ? 'Live Student App Preview'
-                      : 'Preview in Suneha Student App',
+                  'Public Library Profile',
                   style: TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w900,
@@ -2654,148 +1706,385 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
                   ),
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: canAppear ? palette.successBg : palette.inputFill,
-                  borderRadius: BorderRadius.circular(8),
+              TextButton.icon(
+                key: const ValueKey('edit-public-profile-button'),
+                onPressed: () =>
+                    _openEditProfileSheet(palette, isReadOnly: isReadOnly),
+                style: TextButton.styleFrom(
+                  foregroundColor: palette.primary,
+                  backgroundColor: palette.softAccentBg,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
-                child: Text(
-                  canAppear ? 'VISIBLE' : 'HIDDEN',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w900,
-                    color:
-                        canAppear ? palette.successText : palette.textSecondary,
+                icon: const Icon(Icons.edit_outlined, size: 15),
+                label: Text(
+                  isReadOnly ? 'View' : 'Edit',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
                   ),
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          if (_photoUrls.isNotEmpty) ...[
+            SizedBox(
+              height: 62,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _photoUrls.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, idx) => Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.network(
+                        _photoUrls[idx],
+                        width: 62,
+                        height: 62,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Container(
+                          width: 62,
+                          height: 62,
+                          color: palette.inputFill,
+                          child: Icon(
+                            Icons.local_library_outlined,
+                            color: palette.accentIcon,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (idx == 0)
+                      Positioned(
+                        left: 4,
+                        bottom: 4,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.primary,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: const Text(
+                            'COVER',
+                            style: TextStyle(
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w900,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          _profileRow(
+            palette,
+            icon: Icons.badge_outlined,
+            label: 'Library Name',
+            value: name.isEmpty ? 'Tap Edit to add name' : name,
+          ),
           const SizedBox(height: 10),
+          _profileRow(
+            palette,
+            icon: Icons.location_on_outlined,
+            label: 'Address, City & State',
+            value:
+                fullAddress.isEmpty ? 'Tap Edit to add address' : fullAddress,
+          ),
+          if (_descController.text.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _profileRow(
+              palette,
+              icon: Icons.info_outline_rounded,
+              label: 'About Your Library',
+              value: _descController.text.trim(),
+            ),
+          ],
+          const SizedBox(height: 10),
+          _profileRow(
+            palette,
+            icon: Icons.event_seat_outlined,
+            label: 'Available Seats',
+            value: _showSeatAvailability
+                ? '${_config.availableSeats} / ${_config.totalSeats} seats vacant'
+                : '${_config.totalSeats} total seats (live vacant count hidden)',
+          ),
+          const SizedBox(height: 10),
+          _profileRow(
+            palette,
+            icon: Icons.schedule_rounded,
+            label: 'Opening & Closing Time',
+            value: _timingsController.text.trim().isEmpty
+                ? '6:00 AM – 10:00 PM'
+                : _timingsController.text.trim(),
+          ),
+          const SizedBox(height: 10),
+          _profileRow(
+            palette,
+            icon: Icons.currency_rupee_rounded,
+            label: 'Monthly Fees',
+            value: fee != null && fee > 0
+                ? '₹$fee / month'
+                : (_shareShifts && _config.shiftOptions.isNotEmpty
+                    ? 'Synced from ${_config.shiftOptions.length} shifts'
+                    : 'Tap Edit to set monthly fee'),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Icon(
+                Icons.my_location_rounded,
+                size: 17,
+                color: hasGps ? palette.successText : palette.warningText,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'GPS Distance Pin',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                    Text(
+                      hasGps
+                          ? 'GPS Pinned ✓ (Accurate distance active)'
+                          : 'Not pinned yet — tap Detect GPS',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color:
+                            hasGps ? palette.successText : palette.warningText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (!isReadOnly)
+                TextButton(
+                  key: const ValueKey('detect-gps-button'),
+                  onPressed: _isDetectingGps ? null : _detectCurrentCoords,
+                  style: TextButton.styleFrom(
+                    foregroundColor: palette.primary,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: Text(
+                    _isDetectingGps
+                        ? 'Detecting...'
+                        : (hasGps ? 'Update GPS' : 'Detect GPS'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Divider(height: 1, color: palette.cardBorder),
+          const SizedBox(height: 10),
+          Text(
+            'Facilities',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: palette.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          if (_selectedFacilities.isEmpty)
+            Text(
+              'No facilities selected yet — tap Edit to add Wi-Fi, AC, CCTV and more.',
+              style: TextStyle(fontSize: 12.5, color: palette.textSecondary),
+            )
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: _selectedFacilities
+                  .map(
+                    (f) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.softAccentBg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: palette.softAccentBorder),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _facilityIcons[f] ??
+                                Icons.check_circle_outline_rounded,
+                            size: 13.5,
+                            color: palette.primary,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            f,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: palette.accentText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                  .toList(growable: false),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildJoiningSettingsCard(
+    DirectoryUiPalette palette, {
+    required bool isReadOnly,
+  }) {
+    return buildDirectoryCard(
+      palette,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.how_to_reg_outlined,
+                size: 20,
+                color: palette.accentIcon,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Student Joining Settings',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w900,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SwitchListTile.adaptive(
+            key: const ValueKey('toggle-accept-requests'),
+            contentPadding: EdgeInsets.zero,
+            activeThumbColor: palette.onPrimary,
+            activeTrackColor: palette.primary,
+            title: Text(
+              'Allow students to send join requests',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 13.5,
+                color: palette.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              _acceptingRequests
+                  ? 'Verified Suneha Student users can apply to join'
+                  : 'Paused — library stays visible without new join requests',
+              style: TextStyle(fontSize: 12, color: palette.textSecondary),
+            ),
+            value: _acceptingRequests,
+            onChanged: isReadOnly
+                ? null
+                : (v) => setState(() => _acceptingRequests = v),
+          ),
+          const SizedBox(height: 6),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: palette.inputFill,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: palette.cardBorder),
+              color: palette.isDark
+                  ? palette.accentIcon.withValues(alpha: 0.14)
+                  : const Color(0xfff5f3ff),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: palette.isDark
+                    ? palette.accentIcon.withValues(alpha: 0.35)
+                    : const Color(0xffddd6fe),
+              ),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    Expanded(
-                      child: Text(
-                        name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 15.5,
-                          color: palette.textPrimary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: hasGps ? palette.infoBg : palette.warningBg,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        hasGps ? 'GPS Ready' : 'No GPS',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          color:
-                              hasGps ? palette.infoText : palette.warningText,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
                     Icon(
-                      Icons.place_outlined,
-                      size: 14,
-                      color: palette.textSecondary,
+                      Icons.verified_user_outlined,
+                      size: 16,
+                      color: palette.accentIcon,
                     ),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 6),
                     Expanded(
-                      child: Text(
-                        locationParts.isEmpty
-                            ? 'Add address, city & PIN above'
-                            : locationParts,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: palette.textSecondary,
-                        ),
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            'Membership approval',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.accentIcon.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'Owner approval required',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: palette.accentIcon,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    if (_showSeatAvailability)
-                      Chip(
-                        label: Text(
-                          '${_config.availableSeats} seats free',
-                          style: const TextStyle(fontSize: 11.5),
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    if (_shareShifts && _config.shiftOptions.isNotEmpty)
-                      Chip(
-                        label: Text(
-                          '${_config.shiftOptions.length} Shifts',
-                          style: const TextStyle(fontSize: 11.5),
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    if (_shareRooms && _config.roomOptions.isNotEmpty)
-                      Chip(
-                        label: Text(
-                          '${_config.roomOptions.length} Rooms',
-                          style: const TextStyle(fontSize: 11.5),
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ..._selectedFacilities.take(3).map(
-                          (f) => Chip(
-                            avatar: Icon(
-                              _facilityIcons[f] ??
-                                  Icons.check_circle_outline_rounded,
-                              size: 14,
-                            ),
-                            label: Text(
-                              f,
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ),
-                  ],
-                ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
-                  fee == null
-                      ? 'Fee: Contact owner · ${_timingsController.text.trim()}'
-                      : '₹$fee / month · ${_timingsController.text.trim()}',
+                  'Requests arrive in Student Requests inside your Menu Drawer. You review details and approve with 1 tap before any seat or attendance unlocks.',
                   style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12.5,
-                    color: palette.textPrimary,
+                    fontSize: 12,
+                    height: 1.35,
+                    color: palette.textSecondary,
                   ),
                 ),
               ],
@@ -2806,272 +2095,373 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen>
     );
   }
 
-  Widget _sectionHeader(
-    _SetupPalette palette, {
+  Widget _buildHowItWorksCard(DirectoryUiPalette palette) {
+    return buildDirectoryCard(
+      palette,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.route_outlined,
+                size: 20,
+                color: palette.accentIcon,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'How It Works',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w900,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _howItWorksStep(
+            palette,
+            stepNumber: '1',
+            icon: Icons.travel_explore_rounded,
+            color: palette.primary,
+            title: 'Students discover your library.',
+            subtitle: 'Listed with your photos, timings, fees and facilities.',
+          ),
+          _howItWorksArrow(palette),
+          _howItWorksStep(
+            palette,
+            stepNumber: '2',
+            icon: Icons.send_rounded,
+            color: palette.accentIcon,
+            title: 'Students send a join request.',
+            subtitle: 'New admissions or existing seat-claim verification.',
+          ),
+          _howItWorksArrow(palette),
+          _howItWorksStep(
+            palette,
+            stepNumber: '3',
+            icon: Icons.verified_rounded,
+            color: const Color(0xff16a34a),
+            title: 'Owner approves the request.',
+            subtitle: '1-tap approval links seat & QR attendance securely.',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _howItWorksStep(
+    DirectoryUiPalette palette, {
+    required String stepNumber,
     required IconData icon,
+    required Color color,
     required String title,
-    Widget? trailing,
+    required String subtitle,
   }) {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 19, color: palette.primary),
-        const SizedBox(width: 8),
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Icon(icon, size: 19, color: color),
+        ),
+        const SizedBox(width: 12),
         Expanded(
-          child: Text(
-            title,
-            style: TextStyle(
-              fontSize: 15.5,
-              fontWeight: FontWeight.w900,
-              color: palette.textPrimary,
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '$stepNumber. $title',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: palette.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: palette.textSecondary,
+                ),
+              ),
+            ],
           ),
         ),
-        if (trailing != null) trailing,
       ],
     );
   }
 
-  Widget _card(
-    _SetupPalette palette, {
-    required Widget child,
-    EdgeInsetsGeometry padding = const EdgeInsets.all(16),
+  Widget _howItWorksArrow(DirectoryUiPalette palette) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 10, top: 4, bottom: 4),
+      child: Icon(
+        Icons.arrow_downward_rounded,
+        size: 16,
+        color: palette.textSecondary.withValues(alpha: 0.65),
+      ),
+    );
+  }
+
+  Widget _profileRow(
+    DirectoryUiPalette palette, {
+    required IconData icon,
+    required String label,
+    required String value,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(icon, size: 17, color: palette.primary),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: palette.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _libraryAvatar(DirectoryUiPalette palette, {required double size}) {
+    final fallback = Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: palette.softAccentBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: palette.softAccentBorder),
+      ),
+      child: Icon(
+        Icons.local_library_rounded,
+        color: palette.primary,
+        size: size * 0.52,
+      ),
+    );
+    if (_photoUrls.isEmpty) return fallback;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Image.network(
+          _photoUrls.first,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallback,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEntitlementBanner(
+    DirectoryUiPalette palette, {
+    required bool planMissingFeature,
   }) {
     return Container(
-      padding: padding,
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: palette.cardBg,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: palette.cardBorder),
-        boxShadow: palette.isDark
-            ? null
-            : [
-                BoxShadow(
-                  color: palette.primary.withValues(alpha: 0.04),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
+        color: palette.warningBg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: palette.warningBorder),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            planMissingFeature
+                ? Icons.workspace_premium_rounded
+                : Icons.lock_clock_rounded,
+            color: palette.warningText,
+            size: 22,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  planMissingFeature
+                      ? 'Plan Upgrade Required for Student App'
+                      : 'Subscription Expired (Read-Only)',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13.5,
+                    color: palette.warningText,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  planMissingFeature
+                      ? 'Your current ${_config.planName.isEmpty ? 'plan' : _config.planName} does not include Student App listing. Upgrade to appear in Student App search.'
+                      : 'Your listing & settings are safely backed up, but hidden until your subscription is renewed.',
+                  style: TextStyle(fontSize: 12, color: palette.textSecondary),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.tonal(
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const SubscriptionPlanScreen(),
+                      ),
+                    );
+                  },
+                  child: Text(planMissingFeature ? 'View Plans' : 'Renew Plan'),
                 ),
               ],
+            ),
+          ),
+        ],
       ),
-      child: child,
+    );
+  }
+
+  Widget _sheetHandle(DirectoryUiPalette palette) {
+    return Center(
+      child: Container(
+        width: 38,
+        height: 4,
+        margin: const EdgeInsets.only(bottom: 14),
+        decoration: BoxDecoration(
+          color: palette.cardBorder,
+          borderRadius: BorderRadius.circular(2),
+        ),
+      ),
     );
   }
 
   Widget _field(
-    _SetupPalette palette, {
+    DirectoryUiPalette palette, {
     required TextEditingController controller,
     required String label,
+    IconData? icon,
+    String? hint,
     TextInputType? keyboardType,
     int maxLines = 1,
     bool enabled = true,
+    ValueChanged<String>? onChanged,
   }) {
     return TextField(
       controller: controller,
-      enabled: enabled,
       keyboardType: keyboardType,
       maxLines: maxLines,
+      enabled: enabled,
+      onChanged: onChanged,
+      style: TextStyle(
+        fontWeight: FontWeight.w700,
+        fontSize: 14,
+        color: palette.textPrimary,
+      ),
       decoration: InputDecoration(
         labelText: label,
+        hintText: hint,
+        prefixIcon:
+            icon == null ? null : Icon(icon, size: 19, color: palette.primary),
         filled: true,
         fillColor: palette.inputFill,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 14,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: palette.cardBorder),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: palette.cardBorder),
         ),
-        isDense: true,
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: palette.primary, width: 1.6),
+        ),
       ),
     );
   }
 }
 
-class _SetupPalette {
-  const _SetupPalette({
-    required this.isDark,
+class _LibraryDiscoveryIllustration extends StatelessWidget {
+  const _LibraryDiscoveryIllustration({
     required this.primary,
-    required this.onPrimary,
-    required this.brandStart,
-    required this.brandEnd,
-    required this.headerForeground,
-    required this.pageBg,
-    required this.cardBg,
-    required this.cardBorder,
-    required this.inputFill,
-    required this.textPrimary,
-    required this.textSecondary,
-    required this.softAccentBg,
-    required this.softAccentBorder,
-    required this.accentText,
-    required this.accentIcon,
-    required this.successBg,
-    required this.successBorder,
-    required this.successText,
-    required this.warningBg,
-    required this.warningBorder,
-    required this.warningText,
-    required this.dangerBg,
-    required this.dangerBorder,
-    required this.dangerText,
-    required this.infoBg,
-    required this.infoText,
+    required this.accent,
   });
 
-  final bool isDark;
   final Color primary;
-  final Color onPrimary;
-  final Color brandStart;
-  final Color brandEnd;
-  final Color headerForeground;
-  final Color pageBg;
-  final Color cardBg;
-  final Color cardBorder;
-  final Color inputFill;
-  final Color textPrimary;
-  final Color textSecondary;
-  final Color softAccentBg;
-  final Color softAccentBorder;
-  final Color accentText;
-  final Color accentIcon;
-  final Color successBg;
-  final Color successBorder;
-  final Color successText;
-  final Color warningBg;
-  final Color warningBorder;
-  final Color warningText;
-  final Color dangerBg;
-  final Color dangerBorder;
-  final Color dangerText;
-  final Color infoBg;
-  final Color infoText;
-
-  factory _SetupPalette.of(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-    final primary = cs.primary;
-    final darkVioletStart = Color.lerp(primary, Colors.black, 0.28) ?? primary;
-
-    return _SetupPalette(
-      isDark: isDark,
-      primary: primary,
-      onPrimary: cs.onPrimary,
-      brandStart: isDark ? darkVioletStart : const Color(0xff4c1d95),
-      brandEnd: isDark ? primary : const Color(0xff6d28d9),
-      headerForeground: Colors.white,
-      pageBg: theme.scaffoldBackgroundColor,
-      cardBg: isDark ? cs.surfaceContainerLow : cs.surface,
-      cardBorder: cs.outlineVariant.withValues(alpha: isDark ? 0.55 : 0.7),
-      inputFill: isDark
-          ? cs.surfaceContainerHighest.withValues(alpha: 0.45)
-          : cs.surfaceContainerLowest,
-      textPrimary: cs.onSurface,
-      textSecondary: cs.onSurfaceVariant,
-      softAccentBg: isDark
-          ? cs.primaryContainer.withValues(alpha: 0.35)
-          : cs.primaryContainer.withValues(alpha: 0.45),
-      softAccentBorder: primary.withValues(alpha: isDark ? 0.45 : 0.25),
-      accentText: isDark ? cs.primaryContainer : cs.onPrimaryContainer,
-      accentIcon: isDark ? cs.primary : primary,
-      successBg: isDark ? const Color(0xff052e16) : const Color(0xffecfdf5),
-      successBorder: isDark ? const Color(0xff166534) : const Color(0xffa7f3d0),
-      successText: isDark ? const Color(0xff4ade80) : const Color(0xff065f46),
-      warningBg: isDark ? const Color(0xff451a03) : const Color(0xfffffbeb),
-      warningBorder: isDark ? const Color(0xff92400e) : const Color(0xfffde68a),
-      warningText: isDark ? const Color(0xfffbbf24) : const Color(0xffb45309),
-      dangerBg: isDark ? const Color(0xff450a0a) : const Color(0xfffef2f2),
-      dangerBorder: isDark ? const Color(0xff991b1b) : const Color(0xfffca5a5),
-      dangerText: isDark ? const Color(0xfff87171) : const Color(0xffdc2626),
-      infoBg: isDark ? const Color(0xff0c4a6e) : const Color(0xffe0f2fe),
-      infoText: isDark ? const Color(0xff38bdf8) : const Color(0xff0369a1),
-    );
-  }
-}
-
-class _RejectReasonDialog extends StatefulWidget {
-  const _RejectReasonDialog({required this.studentName});
-
-  final String studentName;
-
-  @override
-  State<_RejectReasonDialog> createState() => _RejectReasonDialogState();
-}
-
-class _RejectReasonDialogState extends State<_RejectReasonDialog> {
-  static const List<String> _quickReasons = <String>[
-    'Selected shift seats are full right now',
-    'Please call library before admission',
-    'ID proof verification required first',
-  ];
-
-  final TextEditingController _noteCtrl = TextEditingController();
-
-  @override
-  void dispose() {
-    _noteCtrl.dispose();
-    super.dispose();
-  }
+  final Color accent;
 
   @override
   Widget build(BuildContext context) {
-    final palette = _SetupPalette.of(context);
-    return AlertDialog(
-      backgroundColor: palette.cardBg,
-      title: Text('Reject ${widget.studentName}?'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _quickReasons.map((reason) {
-                return ActionChip(
-                  label: Text(
-                    reason,
-                    style: const TextStyle(fontSize: 11.5),
-                  ),
-                  onPressed: () {
-                    setState(() {
-                      _noteCtrl.text = reason;
-                    });
-                  },
-                );
-              }).toList(growable: false),
+    return SizedBox(
+      width: 68,
+      height: 68,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Container(
+            width: 60,
+            height: 60,
+            decoration: BoxDecoration(
+              color: primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(18),
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _noteCtrl,
-              maxLength: 200,
-              maxLines: 2,
-              decoration: InputDecoration(
-                labelText: 'Optional reason for student',
-                hintText: 'e.g. Selected shift seats are full right now',
-                filled: true,
-                fillColor: palette.inputFill,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
+            child: Icon(
+              Icons.local_library_rounded,
+              color: primary,
+              size: 32,
+            ),
+          ),
+          Positioned(
+            right: 0,
+            bottom: 0,
+            child: Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: accent,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2),
+              ),
+              child: const Icon(
+                Icons.school_rounded,
+                color: Colors.white,
+                size: 13,
               ),
             ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: palette.dangerText,
-            foregroundColor: Colors.white,
           ),
-          onPressed: () => Navigator.pop(context, _noteCtrl.text.trim()),
-          child: const Text('Reject'),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

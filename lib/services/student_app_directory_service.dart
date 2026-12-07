@@ -134,6 +134,8 @@ class StudentAppSetupConfig {
     this.lat,
     this.lng,
     this.facilities = const <String>[],
+    this.coverPhotoUrl = '',
+    this.photoUrls = const <String>[],
     this.shifts = const <String>[],
     this.shiftOptions = const <ShiftListingOption>[],
     this.roomOptions = const <RoomListingOption>[],
@@ -167,6 +169,10 @@ class StudentAppSetupConfig {
   final double? lat;
   final double? lng;
   final List<String> facilities;
+  final String coverPhotoUrl;
+  final List<String> photoUrls;
+
+  bool get hasPhotos => coverPhotoUrl.trim().isNotEmpty || photoUrls.isNotEmpty;
   final List<String> shifts;
   final List<ShiftListingOption> shiftOptions;
   final List<RoomListingOption> roomOptions;
@@ -209,7 +215,12 @@ class StudentAppSetupConfig {
     double? lng,
     bool clearCoords = false,
     List<String>? facilities,
+    String? coverPhotoUrl,
+    List<String>? photoUrls,
   }) {
+    final resolvedPhotos = photoUrls ?? this.photoUrls;
+    final resolvedCover = coverPhotoUrl ??
+        (resolvedPhotos.isNotEmpty ? resolvedPhotos.first : this.coverPhotoUrl);
     return StudentAppSetupConfig(
       publicLibraryId: publicLibraryId,
       libraryCode: libraryCode,
@@ -238,6 +249,8 @@ class StudentAppSetupConfig {
       lat: clearCoords ? null : (lat ?? this.lat),
       lng: clearCoords ? null : (lng ?? this.lng),
       facilities: facilities ?? this.facilities,
+      coverPhotoUrl: resolvedCover,
+      photoUrls: resolvedPhotos,
       shifts: shifts,
       shiftOptions: shiftOptions,
       roomOptions: roomOptions,
@@ -266,6 +279,8 @@ class StudentAppSetupConfig {
         'lat': lat,
         'lng': lng,
         'facilities': facilities,
+        'coverPhotoUrl': coverPhotoUrl.trim(),
+        'photoUrls': photoUrls,
       };
 
   factory StudentAppSetupConfig.fromMap(Map<String, dynamic> json) {
@@ -280,6 +295,17 @@ class StudentAppSetupConfig {
       if (val == null) return null;
       if (val is num) return val.toDouble();
       return double.tryParse(val.toString().trim());
+    }
+
+    final parsedPhotos = <String>[];
+    final rawCover = (json['coverPhotoUrl'] ?? '').toString().trim();
+    if (rawCover.isNotEmpty) parsedPhotos.add(rawCover);
+    for (final raw in (json['photoUrls'] as List? ?? const <dynamic>[])) {
+      final url = raw.toString().trim();
+      if (url.isNotEmpty && !parsedPhotos.contains(url)) {
+        parsedPhotos.add(url);
+      }
+      if (parsedPhotos.length >= 4) break;
     }
 
     return StudentAppSetupConfig(
@@ -314,6 +340,8 @@ class StudentAppSetupConfig {
           .map((e) => e.toString())
           .where((e) => e.trim().isNotEmpty)
           .toList(growable: false),
+      coverPhotoUrl: parsedPhotos.isNotEmpty ? parsedPhotos.first : '',
+      photoUrls: List<String>.unmodifiable(parsedPhotos),
       shifts: (json['shifts'] as List? ?? const <dynamic>[])
           .map((e) => e.toString())
           .where((e) => e.trim().isNotEmpty)
@@ -355,6 +383,17 @@ class OwnerJoinRequestItem {
     required this.studentPhone,
     required this.requestedShift,
     required this.status,
+    this.requestType = 'new_admission',
+    this.claimedStudentCode = '',
+    this.claimedSeatNumber = '',
+    this.claimMatchLevel = 'none',
+    this.matchedStudentDocId = '',
+    this.matchedStudentName = '',
+    this.matchedStudentCode = '',
+    this.matchedSeatNumber = '',
+    this.matchedRoomName = '',
+    this.matchedPhoneHint = '',
+    this.matchedFields = const <String>[],
     this.fatherName = '',
     this.address = '',
     this.gender = '',
@@ -402,11 +441,33 @@ class OwnerJoinRequestItem {
   final String assignedStudentCode;
   final String assignedSeatNumber;
   final String assignedRoomName;
+  final String requestType;
+  final String claimedStudentCode;
+  final String claimedSeatNumber;
+  final String claimMatchLevel;
+  final String matchedStudentDocId;
+  final String matchedStudentName;
+  final String matchedStudentCode;
+  final String matchedSeatNumber;
+  final String matchedRoomName;
+  final String matchedPhoneHint;
+  final List<String> matchedFields;
 
   bool get isPending => status.toLowerCase() == 'pending';
   bool get isApproved => status.toLowerCase() == 'approved';
   bool get isRejected => status.toLowerCase() == 'rejected';
+  bool get isSeatClaim => requestType.toLowerCase() == 'seat_claim';
+  bool get hasExactClaimMatch =>
+      isSeatClaim &&
+      claimMatchLevel.toLowerCase() == 'exact' &&
+      matchedStudentDocId.trim().isNotEmpty;
+  bool get hasAnyClaimMatch =>
+      isSeatClaim &&
+      matchedStudentDocId.trim().isNotEmpty &&
+      (claimMatchLevel.toLowerCase() == 'exact' ||
+          claimMatchLevel.toLowerCase() == 'partial');
   bool get hasDirectSeatSelection =>
+      !isSeatClaim &&
       requestedShiftId.trim().isNotEmpty &&
       requestedSeatDocId.trim().isNotEmpty;
 
@@ -433,9 +494,32 @@ class OwnerJoinRequestItem {
     }
 
     final reqFee = parseIntOrNull(json['requestedFee']);
+    final rawMatchedFields = json['matchedFields'];
+    final parsedMatchedFields = rawMatchedFields is Iterable
+        ? List<String>.unmodifiable(
+            rawMatchedFields
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty),
+          )
+        : const <String>[];
+    final rawReqType = (json['requestType'] ?? '').toString().trim();
     return OwnerJoinRequestItem(
       id: id,
       publicLibraryId: (json['publicLibraryId'] ?? '').toString(),
+      requestType: rawReqType.isEmpty ? 'new_admission' : rawReqType,
+      claimedStudentCode: (json['claimedStudentCode'] ?? '').toString(),
+      claimedSeatNumber: (json['claimedSeatNumber'] ?? '').toString(),
+      claimMatchLevel:
+          (json['claimMatchLevel'] ?? 'none').toString().trim().isEmpty
+              ? 'none'
+              : (json['claimMatchLevel'] ?? 'none').toString().trim(),
+      matchedStudentDocId: (json['matchedStudentDocId'] ?? '').toString(),
+      matchedStudentName: (json['matchedStudentName'] ?? '').toString(),
+      matchedStudentCode: (json['matchedStudentCode'] ?? '').toString(),
+      matchedSeatNumber: (json['matchedSeatNumber'] ?? '').toString(),
+      matchedRoomName: (json['matchedRoomName'] ?? '').toString(),
+      matchedPhoneHint: (json['matchedPhoneHint'] ?? '').toString(),
+      matchedFields: parsedMatchedFields,
       studentUid: (json['studentUid'] ?? '').toString(),
       globalStudentCode: (json['globalStudentCode'] ?? '').toString(),
       studentEmail: (json['studentEmail'] ?? '').toString(),
@@ -602,6 +686,22 @@ class StudentAppDirectoryService {
       StudentAppSetupConfig config) async {
     await _callDirectory(config.toSavePayload());
     return loadSetup();
+  }
+
+  Future<String> uploadLibraryPhoto(String photoBase64) async {
+    final clean = photoBase64.trim();
+    if (clean.isEmpty) {
+      throw Exception('Please select a library photo to upload.');
+    }
+    final map = await _callDirectory(<String, dynamic>{
+      'action': 'uploadLibraryPhoto',
+      'photoBase64': clean,
+    });
+    final url = (map['photoUrl'] ?? '').toString().trim();
+    if (url.isEmpty) {
+      throw Exception('Photo upload completed without an image URL.');
+    }
+    return url;
   }
 
   Future<List<OwnerJoinRequestItem>> loadJoinRequests() async {

@@ -210,7 +210,8 @@ void main() {
     expect(writeCalled, isFalse);
   });
 
-  testWidgets('bulk marks remaining unmarked students Present after confirmation',
+  testWidgets(
+      'bulk marks remaining unmarked students Present after confirmation',
       (tester) async {
     List<StudentModel>? bulkStudents;
 
@@ -291,6 +292,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('QR v1'), findsOneWidget);
+    expect(find.text('Single-Phone Device Lock (Anti-Proxy)'), findsOneWidget);
     await tester.drag(find.byType(ListView), const Offset(0, -500));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Save Settings'));
@@ -298,6 +300,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(savedModel, isNotNull);
+    expect(savedModel!.requireSingleDeviceLock, isTrue);
     expect(regenerated, isFalse);
     expect(tester.takeException(), isNull);
   });

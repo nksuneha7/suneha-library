@@ -1,47 +1,69 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:my123/screens/student_app_setup_screen.dart';
 import 'package:my123/services/student_app_directory_service.dart';
 
 void main() {
   testWidgets(
-    'Set Student App detects GPS, publishes library listing, and approves join request',
+    'Student App Setup renders all spec sections with real data, copies ID, detects GPS, edits profile & publishes cleanly',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(430, 1400));
+      await tester.binding.setSurfaceSize(const Size(360, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      String? copiedClipboardText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map?;
+          copiedClipboardText = args?['text']?.toString();
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
 
       StudentAppSetupConfig currentCfg = const StudentAppSetupConfig(
         publicLibraryId: 'lib_1',
         libraryCode: 'SUN00001',
         subscriptionActive: true,
         isPublished: false,
+        shareShifts: false,
+        shareRooms: false,
         name: 'Suneha Study Hub',
-        city: 'Jaipur',
+        description: 'Silent cabins with AC & RO water',
         address: 'Tonk Road',
+        city: 'Jaipur',
+        state: 'Rajasthan',
+        pincode: '302015',
         contactPhone: '9876543210',
-        facilities: ['Wi-Fi'],
-        shifts: ['Morning: 06:00 AM - 12:00 PM'],
+        timings: '6:00 AM – 10:00 PM',
+        facilities: ['Wi-Fi', 'CCTV'],
+        shiftOptions: [
+          ShiftListingOption(
+            id: 'shift_morn',
+            shiftName: 'Morning',
+            timings: '06:00 AM - 12:00 PM',
+            monthlyFee: 700,
+            billingCycleDays: 30,
+          ),
+        ],
+        roomOptions: [
+          RoomListingOption(
+            id: 'room_a',
+            roomName: 'AC Cabin',
+            roomCode: 'AC',
+            totalSeats: 20,
+            vacantSeats: 8,
+          ),
+        ],
         totalSeats: 40,
         availableSeats: 12,
       );
 
-      final requests = <OwnerJoinRequestItem>[
-        const OwnerJoinRequestItem(
-          id: 'req_1',
-          publicLibraryId: 'lib_1',
-          studentUid: 'stu_auth_1',
-          globalStudentCode: 'SNH-0001',
-          studentEmail: 'rahul@gmail.com',
-          studentName: 'Rahul Kumar',
-          studentPhone: '9876543210',
-          requestedShift: 'Morning',
-          notes: 'Window seat preferred',
-          status: 'pending',
-        ),
-      ];
-
-      String? approvedReqId;
-      String? approvedStudentId;
       StudentAppSetupConfig? savedPayload;
 
       await tester.pumpWidget(
@@ -49,102 +71,131 @@ void main() {
           home: StudentAppSetupScreen(
             isReadOnlyOverride: false,
             loadSetupFn: () async => currentCfg,
+            loadRequestsFn: () async => const <OwnerJoinRequestItem>[],
             saveListingFn: (next) async {
               savedPayload = next;
               currentCfg = next;
               return next;
             },
-            loadRequestsFn: () async => requests,
             detectLocationFn: () async => (lat: 26.8512, lng: 75.8045),
-            admitNewStudentFn: (req) async => 'doc_stu_new',
-            approveRequestFn: (reqId, studentId) async {
-              approvedReqId = reqId;
-              approvedStudentId = studentId;
-              requests[0] = OwnerJoinRequestItem(
-                id: reqId,
-                publicLibraryId: 'lib_1',
-                studentUid: 'stu_auth_1',
-                globalStudentCode: 'SNH-0001',
-                studentEmail: 'rahul@gmail.com',
-                studentName: 'Rahul Kumar',
-                studentPhone: '9876543210',
-                requestedShift: 'Morning',
-                status: 'approved',
-                assignedStudentDocId: studentId,
-                assignedStudentCode: 'STD-0005',
-                assignedSeatNumber: 'A-12',
-              );
-            },
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Enable Show My Library in Student App
-      await tester.tap(find.text('Show My Library in Student App'));
-      await tester.pump();
+      // 1. AppBar & Welcome section
+      expect(find.text('Student App'), findsOneWidget);
+      expect(find.text('Connect your library with students'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('student-app-requests-bell')),
+        findsOneWidget,
+      );
+      expect(find.text('Make Your Library Visible'), findsOneWidget);
 
-      final verticalScrollable = find
-          .descendant(
-            of: find.byType(ListView),
-            matching: find.byType(Scrollable),
-          )
-          .first;
+      // 2. Publishing card + Copy ID + Draft badge
+      expect(find.text('Draft'), findsOneWidget);
+      expect(find.text('ID: SUN00001'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('copy-library-id-button')));
+      await tester.pumpAndSettle();
+      expect(copiedClipboardText, 'SUN00001');
 
-      // Detect GPS
-      await tester.scrollUntilVisible(
-        find.text('Detect GPS'),
-        250,
-        scrollable: verticalScrollable,
+      // 3. Public Library Profile live fields
+      expect(find.text('Public Library Profile'), findsOneWidget);
+      expect(find.text('Suneha Study Hub'), findsWidgets);
+      expect(find.text('12 / 40 seats vacant'), findsOneWidget);
+
+      ScaffoldMessenger.of(
+        tester.element(find.byType(StudentAppSetupScreen)),
+      ).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // Detect GPS directly from Public Library Profile
+      await tester.dragUntilVisible(
+        find.byKey(const ValueKey('detect-gps-button')),
+        find.byType(ListView).first,
+        const Offset(0, -160),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Detect GPS'));
+      await tester.tap(find.byKey(const ValueKey('detect-gps-button')));
       await tester.pumpAndSettle();
-      expect(find.text('26.851200'), findsOneWidget);
+      expect(find.textContaining('GPS Pinned'), findsOneWidget);
 
-      // Dismiss GPS SnackBar then verify Student App Preview & Save button
-      await tester.pump(const Duration(seconds: 5));
+      ScaffoldMessenger.of(
+        tester.element(find.byType(StudentAppSetupScreen)),
+      ).clearSnackBars();
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Preview in Suneha Student App'),
-        250,
-        scrollable: verticalScrollable,
+
+      // Open Edit sheet -> update fee & enable Shift/Room sharing
+      await tester.dragUntilVisible(
+        find.byKey(const ValueKey('edit-public-profile-button')),
+        find.byType(ListView).first,
+        const Offset(0, 160),
       );
-      expect(find.text('Preview in Suneha Student App'), findsOneWidget);
-      expect(find.text('GPS Ready'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('save-student-app-listing-button')),
-        250,
-        scrollable: verticalScrollable,
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('edit-public-profile-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Monthly Fees (₹)'),
+        '750',
       );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('toggle-share-shifts')),
+      );
+      await tester.tap(find.byKey(const ValueKey('toggle-share-shifts')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('save-profile-sheet-button')),
+      );
+      await tester.tap(find.byKey(const ValueKey('save-profile-sheet-button')));
+      await tester.pumpAndSettle();
+      expect(savedPayload?.monthlyFee, 750);
+      expect(savedPayload?.shareShifts, isTrue);
+
+      // 4. Student Joining Settings & How It Works sections
+      await tester.dragUntilVisible(
+        find.byKey(const ValueKey('toggle-accept-requests')),
+        find.byType(ListView).first,
+        const Offset(0, -160),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Student Joining Settings'), findsOneWidget);
+      expect(find.text('Owner approval required'), findsOneWidget);
+      await tester.dragUntilVisible(
+        find.text('How It Works'),
+        find.byType(ListView).first,
+        const Offset(0, -160),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1. Students discover your library.'), findsOneWidget);
+      expect(find.text('2. Students send a join request.'), findsOneWidget);
+      expect(find.text('3. Owner approves the request.'), findsOneWidget);
+
+      // 5. Sticky Bottom Preview & Publish Library action
+      await tester
+          .tap(find.byKey(const ValueKey('preview-student-app-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Suneha Student Preview'), findsOneWidget);
+      Navigator.pop(tester.element(find.text('Suneha Student Preview')));
+      await tester.pumpAndSettle();
+
+      ScaffoldMessenger.of(
+        tester.element(find.byType(StudentAppSetupScreen)),
+      ).clearSnackBars();
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('save-student-app-listing-button')),
       );
       await tester.pumpAndSettle();
 
-      expect(savedPayload, isNotNull);
-      expect(savedPayload!.isPublished, isTrue);
-      expect(savedPayload!.lat, closeTo(26.8512, 0.0001));
-
-      // Switch to Join Requests tab (shows 1 pending)
-      await tester.tap(find.text('Join Requests (1)'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Rahul Kumar'), findsOneWidget);
-      await tester.tap(find.text('Approve & Admit'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('New Admission (Assign Seat & Fee)'));
-      await tester.pumpAndSettle();
-
-      expect(approvedReqId, 'req_1');
-      expect(approvedStudentId, 'doc_stu_new');
+      expect(savedPayload?.isPublished, isTrue);
+      expect(find.text('Published'), findsWidgets);
+      expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'shows clear Plan Upgrade Required banner when Super Admin disables Student App on plan',
+    'Notification bell navigates to Student Requests screen & Plan Upgrade Required banner renders safely',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -172,296 +223,124 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('View Plans'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('My Study Library'),
-        200,
-        scrollable: find
-            .descendant(
-              of: find.byType(ListView),
-              matching: find.byType(Scrollable),
-            )
-            .first,
+
+      await tester.tap(
+        find.byKey(const ValueKey('student-app-requests-bell')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('My Study Library'), findsWidgets);
+      expect(find.text('Student Requests'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'Set Shift & Set Room switches reveal added Shifts/Rooms dropdowns and support 1-tap Approve',
+    'Optional photos in Edit Profile upload cleanly and render without overflow on 320dp 130% text & Dark tablet',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(360, 820));
+      await tester.binding.setSurfaceSize(const Size(320, 740));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      StudentAppSetupConfig? savedCfg;
-      OwnerJoinRequestItem? quickApprovedReq;
-      final requests = <OwnerJoinRequestItem>[
-        const OwnerJoinRequestItem(
-          id: 'req_seat_1',
-          publicLibraryId: 'lib_1',
-          studentUid: 'stu_auth_7',
-          globalStudentCode: 'SNH-0007',
-          studentEmail: 'pooja@gmail.com',
-          studentName: 'Pooja Verma',
-          studentPhone: '9876543299',
-          fatherName: 'Mahesh Verma',
-          requestedShiftId: 'shift_morn',
-          requestedShift: 'Morning: 06:00 AM - 12:00 PM',
-          requestedFee: 700,
-          requestedBillingCycleDays: 30,
-          requestedRoomId: 'room_a',
-          requestedRoomName: 'AC Cabin',
-          requestedSeatDocId: 'room_a_4',
-          requestedSeatNumber: 'S-04',
-          status: 'pending',
-        ),
-      ];
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: StudentAppSetupScreen(
-            isReadOnlyOverride: false,
-            loadSetupFn: () async => const StudentAppSetupConfig(
-              publicLibraryId: 'lib_1',
-              subscriptionActive: true,
-              isPublished: true,
-              shareShifts: false,
-              shareRooms: false,
-              name: 'Suneha Study Hub',
-              city: 'Jaipur',
-              shiftOptions: [
-                ShiftListingOption(
-                  id: 'shift_morn',
-                  shiftName: 'Morning',
-                  timings: '06:00 AM - 12:00 PM',
-                  monthlyFee: 700,
-                  billingCycleDays: 30,
-                ),
-              ],
-              roomOptions: [
-                RoomListingOption(
-                  id: 'room_a',
-                  roomName: 'AC Cabin',
-                  roomCode: 'AC',
-                  totalSeats: 20,
-                  vacantSeats: 8,
-                  seatCountForShifts: {'shift_morn': 8},
-                ),
-              ],
-            ),
-            saveListingFn: (next) async {
-              savedCfg = next;
-              return next;
-            },
-            loadRequestsFn: () async => requests,
-            quickApproveRequestFn: (req) async {
-              quickApprovedReq = req;
-              requests[0] = OwnerJoinRequestItem(
-                id: req.id,
-                publicLibraryId: req.publicLibraryId,
-                studentUid: req.studentUid,
-                globalStudentCode: req.globalStudentCode,
-                studentEmail: req.studentEmail,
-                studentName: req.studentName,
-                studentPhone: req.studentPhone,
-                requestedShift: req.requestedShift,
-                status: 'approved',
-                assignedStudentDocId: 'doc_pooja',
-                assignedStudentCode: 'STD-0010',
-                assignedSeatNumber: 'S-04',
-              );
-              return 'doc_pooja';
-            },
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Initially dropdowns are hidden while switches are OFF
-      expect(find.byKey(const ValueKey('owner-shifts-dropdown')), findsNothing);
-      expect(find.byKey(const ValueKey('owner-rooms-dropdown')), findsNothing);
-
-      // Turn ON Set Shift and Set Room -> added Shifts & Rooms dropdowns appear automatically
-      await tester.tap(find.byKey(const ValueKey('toggle-share-shifts')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('toggle-share-rooms')));
-      await tester.pumpAndSettle();
-
-      expect(
-          find.byKey(const ValueKey('owner-shifts-dropdown')), findsOneWidget);
-      expect(
-          find.byKey(const ValueKey('owner-rooms-dropdown')), findsOneWidget);
-      expect(
-          find.textContaining('Morning (06:00 AM - 12:00 PM)'), findsWidgets);
-      expect(find.textContaining('AC Cabin (AC)'), findsWidgets);
-
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('save-student-app-listing-button')),
-        250,
-        scrollable: find
-            .descendant(
-              of: find.byType(ListView),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(const ValueKey('save-student-app-listing-button')),
-      );
-      await tester.pumpAndSettle();
-
-      expect(savedCfg?.shareShifts, isTrue);
-      expect(savedCfg?.shareRooms, isTrue);
-
-      // Switch to Join Requests tab and perform 1-tap Approve
-      await tester.tap(find.text('Join Requests (1)'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Pooja Verma'), findsOneWidget);
-      expect(find.textContaining('AC Cabin · Seat S-04'), findsOneWidget);
-      await tester
-          .tap(find.byKey(const ValueKey('approve-request-req_seat_1')));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('one-tap-approve-button')));
-      await tester.pumpAndSettle();
-
-      expect(quickApprovedReq?.id, 'req_seat_1');
-      expect(quickApprovedReq?.requestedSeatDocId, 'room_a_4');
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'renders responsively at 320dp with 130% text scale, tablet 900dp, and dark theme with quick Save Now bar',
-    (tester) async {
-      const sampleCfg = StudentAppSetupConfig(
-        publicLibraryId: 'lib_resp',
-        libraryCode: 'SUNRESP',
+      StudentAppSetupConfig currentCfg = const StudentAppSetupConfig(
+        publicLibraryId: 'lib_photos',
+        libraryCode: 'SUN123',
         subscriptionActive: true,
         isPublished: true,
-        shareShifts: true,
-        shareRooms: true,
-        name: 'Suneha Royal Study Hub',
-        city: 'Fatehabad',
-        pincode: '125050',
-        monthlyFee: 600,
-        lat: 29.51,
-        lng: 75.45,
-        totalSeats: 100,
-        availableSeats: 42,
-        facilities: ['Wi-Fi', 'Air conditioning'],
-        shiftOptions: [
-          ShiftListingOption(
-            id: 'sh_1',
-            shiftName: 'Morning',
-            timings: '07:00 - 12:00',
-            monthlyFee: 400,
-          ),
-        ],
-        roomOptions: [
-          RoomListingOption(
-            id: 'rm_1',
-            roomName: 'Main Hall',
-            roomCode: 'M',
-            totalSeats: 100,
-            vacantSeats: 42,
-          ),
-        ],
+        name: 'Suneha Photo Hub',
+        city: 'Patna',
+        totalSeats: 30,
+        availableSeats: 10,
       );
-      const sampleRequests = <OwnerJoinRequestItem>[
-        OwnerJoinRequestItem(
-          id: 'req_r1',
-          publicLibraryId: 'lib_resp',
-          studentUid: 'stu_r1',
-          globalStudentCode: 'SNH-9001',
-          studentEmail: 'amit@example.com',
-          studentName: 'Amit Sharma Long Name Layout Test',
-          studentPhone: '9876543211',
-          requestedShiftId: 'sh_1',
-          requestedShift: 'Morning',
-          requestedFee: 400,
-          requestedRoomId: 'rm_1',
-          requestedRoomName: 'Main Hall',
-          requestedSeatDocId: 'rm_1_10',
-          requestedSeatNumber: 'M-10',
-          status: 'pending',
-        ),
-      ];
 
-      // 1) Compact 320dp phone at 130% font scale + Light Royal Violet Theme
-      await tester.binding.setSurfaceSize(const Size(320, 720));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      int pickSeq = 0;
+      final pickedSources = <ImageSource>[];
+      StudentAppSetupConfig? savedCfg;
 
-      StudentAppSetupConfig? quickSavedCfg;
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(
-            useMaterial3: true,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xff6d28d9),
-            ),
-            scaffoldBackgroundColor: const Color(0xfff8f5ff),
-          ),
+      Widget buildApp(ThemeData theme, {double textScale = 1.0}) {
+        return MaterialApp(
+          theme: theme,
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(
-              textScaler: const TextScaler.linear(1.3),
+              textScaler: TextScaler.linear(textScale),
             ),
             child: child!,
           ),
           home: StudentAppSetupScreen(
             isReadOnlyOverride: false,
-            loadSetupFn: () async => sampleCfg,
-            loadRequestsFn: () async => sampleRequests,
+            loadSetupFn: () async => currentCfg,
+            pickAndUploadPhotoFn: (source) async {
+              pickedSources.add(source);
+              pickSeq += 1;
+              return 'https://firebasestorage.googleapis.com/v0/b/my123-99994.firebasestorage.app/o/library_listing_photos%2Fphoto_$pickSeq.jpg?alt=media&token=t$pickSeq';
+            },
             saveListingFn: (next) async {
-              quickSavedCfg = next;
+              savedCfg = next;
+              currentCfg = next;
               return next;
             },
           ),
-        ),
+        );
+      }
+
+      await tester.pumpWidget(buildApp(ThemeData.light(), textScale: 1.3));
+      await tester.pumpAndSettle();
+
+      await tester.dragUntilVisible(
+        find.byKey(const ValueKey('edit-public-profile-button')),
+        find.byType(ListView).first,
+        const Offset(0, -140),
       );
       await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('edit-public-profile-button')));
+      await tester.pumpAndSettle();
 
-      // Modify a switch -> Unsaved quick save bar appears and saves without scrolling
-      await tester.tap(find.text('Show My Library in Student App'));
+      // Upload 2 photos (Gallery + Camera), promote #2, save
+      await tester.tap(find.byKey(const ValueKey('add-library-photo-button')));
       await tester.pumpAndSettle();
-      expect(find.text('You have unsaved changes'), findsOneWidget);
-      await tester.tap(find.text('Save Now'));
+      await tester.tap(find.byKey(const ValueKey('photo-source-gallery')));
       await tester.pumpAndSettle();
-      expect(quickSavedCfg?.isPublished, isFalse);
+      expect(find.text('1/4'), findsOneWidget);
 
-      await tester.tap(find.text('Join Requests (1)'));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('add-library-photo-button')),
+      );
+      await tester.tap(find.byKey(const ValueKey('add-library-photo-button')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Amit Sharma'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('photo-source-camera')));
+      await tester.pumpAndSettle();
+      expect(find.text('2/4'), findsOneWidget);
+      expect(pickedSources, [ImageSource.gallery, ImageSource.camera]);
+
+      await tester
+          .ensureVisible(find.byKey(const ValueKey('set-cover-photo-1')));
+      await tester.tap(find.byKey(const ValueKey('set-cover-photo-1')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('save-profile-sheet-button')),
+      );
+      await tester.tap(find.byKey(const ValueKey('save-profile-sheet-button')));
+      await tester.pumpAndSettle();
+
+      expect(savedCfg?.coverPhotoUrl, contains('photo_2.jpg'));
+      expect(savedCfg?.photoUrls.length, 2);
+      expect(find.text('COVER'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // 2) Tablet 900dp two-column + Dark theme (fresh instance for Tab 0 & Tab 1)
+      // Verify Tablet 900dp + Dark Theme layout
       await tester.binding.setSurfaceSize(const Size(900, 760));
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(
+        buildApp(
+          ThemeData(
             useMaterial3: true,
             brightness: Brightness.dark,
             colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xff6d28d9),
+              seedColor: const Color(0xff2563eb),
               brightness: Brightness.dark,
             ),
-          ),
-          home: StudentAppSetupScreen(
-            key: const ValueKey('tablet-dark-setup'),
-            isReadOnlyOverride: false,
-            loadSetupFn: () async => sampleCfg,
-            loadRequestsFn: () async => sampleRequests,
           ),
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Preview in Suneha Student App'), findsOneWidget);
-      await tester.tap(find.text('Join Requests (1)'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Amit Sharma'), findsOneWidget);
+      expect(find.text('Suneha Photo Hub'), findsWidgets);
       expect(tester.takeException(), isNull);
     },
   );

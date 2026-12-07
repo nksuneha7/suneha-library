@@ -9,12 +9,15 @@ StudentModel _student() {
     id: 'stu_1',
     studentCode: 'STD-0001',
     studentName: 'Rahul Kumar',
+    seatId: 'A-04',
   );
 }
 
 void main() {
-  testWidgets('generates 6-digit link code when not connected', (tester) async {
-    String? requestedStudentId;
+  testWidgets(
+      'shows Owner Approval guidance without 6-digit code when not connected',
+      (tester) async {
+    var openedRequests = false;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -24,13 +27,7 @@ void main() {
             isReadOnlyOverride: false,
             loadLinkStatusFn: (_) async =>
                 const StudentAppLinkStatus.unlinked(),
-            createLinkCodeFn: (id) async {
-              requestedStudentId = id;
-              return const StudentLinkCodeResult(
-                code: '482910',
-                expiresAtMs: 999999999,
-              );
-            },
+            onOpenApprovalRequests: () => openedRequests = true,
           ),
         ),
       ),
@@ -38,16 +35,22 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Not Connected'), findsOneWidget);
-    await tester.tap(find.text('Generate 6-Digit Link Code'));
-    await tester.pumpAndSettle();
+    expect(find.text('Owner Approval Verification'), findsOneWidget);
+    expect(find.textContaining('6-Digit Link Code'), findsNothing);
+    expect(find.textContaining('A-04'), findsOneWidget);
+    expect(find.textContaining('STD-0001'), findsOneWidget);
 
-    expect(requestedStudentId, 'stu_1');
-    expect(find.text('482910'), findsOneWidget);
+    await tester
+        .tap(find.byKey(const ValueKey('open-approval-requests-button')));
+    await tester.pumpAndSettle();
+    expect(openedRequests, isTrue);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('displays linked student info and allows owner unlink',
+  testWidgets(
+      'displays linked device lock, allows Reset Phone Lock & Unlink cleanly',
       (tester) async {
+    var resetCalled = false;
     var unlinked = false;
 
     await tester.pumpWidget(
@@ -61,7 +64,12 @@ void main() {
               studentAuthUid: 'auth_stu_1',
               globalStudentCode: 'SNH-0001',
               studentEmail: 'rahul@gmail.com',
+              hasBoundDevice: true,
+              boundDeviceLabel: 'Samsung M34 (••••8F2A)',
             ),
+            resetDeviceFn: (_) async {
+              resetCalled = true;
+            },
             unlinkFn: (_) async {
               unlinked = true;
             },
@@ -71,38 +79,70 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Connected'), findsOneWidget);
+    expect(find.text('Connected & Verified'), findsOneWidget);
     expect(find.text('rahul@gmail.com'), findsOneWidget);
     expect(find.text('Student App ID: SNH-0001'), findsOneWidget);
+    expect(find.textContaining('Samsung M34 (••••8F2A)'), findsOneWidget);
 
-    await tester.tap(find.text('Unlink'));
+    await tester.tap(find.byKey(const ValueKey('reset-student-device-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Reset Phone'));
+    await tester.pumpAndSettle();
+
+    expect(resetCalled, isTrue);
+    expect(find.textContaining('next Desk QR scan'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('unlink-student-app-button')));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ElevatedButton, 'Unlink'));
     await tester.pumpAndSettle();
 
     expect(unlinked, isTrue);
     expect(find.text('Not Connected'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
-  testWidgets('hides unlink and disables link code generation when read-only',
+  testWidgets(
+      'renders responsively at 320dp with 130% scale and hides mutating actions in read-only mode',
       (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
     await tester.pumpWidget(
       MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(1.3),
+          ),
+          child: child!,
+        ),
         home: Scaffold(
-          body: StudentAppLinkCard(
-            student: _student(),
-            isReadOnlyOverride: true,
-            loadLinkStatusFn: (_) async =>
-                const StudentAppLinkStatus.unlinked(),
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: StudentAppLinkCard(
+              student: _student(),
+              isReadOnlyOverride: true,
+              loadLinkStatusFn: (_) async => const StudentAppLinkStatus(
+                isLinked: true,
+                studentAuthUid: 'auth_stu_1',
+                globalStudentCode: 'SNH-0001',
+                studentEmail: 'rahul@gmail.com',
+                hasBoundDevice: true,
+                boundDeviceLabel: 'Redmi Note 13 (••••4A1B)',
+              ),
+              onOpenApprovalRequests: () {},
+            ),
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    final button = tester.widget<ElevatedButton>(
-      find.byType(ElevatedButton),
-    );
-    expect(button.onPressed, isNull);
+    expect(find.byKey(const ValueKey('reset-student-device-button')),
+        findsNothing);
+    expect(
+        find.byKey(const ValueKey('unlink-student-app-button')), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

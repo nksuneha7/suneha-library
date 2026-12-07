@@ -23,9 +23,66 @@ if (getApps().length === 0) {
 const DEFAULT_LIBRARY_ID = "default_library";
 const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 const LINK_CODE_TTL_MS = 15 * 60 * 1000;
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const RATE_LIMIT_MAX_ATTEMPTS = 8;
 
 function cleanText(value) {
   return typeof value === "string" ? value.trim() : "";
+}
+
+function hashStudentDeviceId(rawDeviceId) {
+  const cleaned = cleanText(rawDeviceId);
+  if (cleaned.length < 12 || cleaned.length > 128) return "";
+  return crypto
+      .createHash("sha256")
+      .update(`suneha-student-device-v1:${cleaned}`)
+      .digest("hex");
+}
+
+function formatStudentDeviceLabel(rawLabel, rawDeviceId) {
+  const cleanedId = cleanText(rawDeviceId);
+  const alnum = cleanedId.replace(/[^a-zA-Z0-9]/g, "");
+  const tail4 = alnum.length >= 4 ? alnum.slice(-4).toUpperCase() : "";
+  const label = cleanText(rawLabel).slice(0, 40) || "Android Phone";
+  return tail4 ? `${label} (••••${tail4})` : label;
+}
+
+async function consumeStudentRateLimit({
+  firestore,
+  collection,
+  key,
+  nowMs,
+  limitMessage,
+}) {
+  const limitRef = firestore.collection(collection).doc(key);
+  await firestore.runTransaction(async (transaction) => {
+    const snap = await transaction.get(limitRef);
+    const data = snap.exists ? snap.data() || {} : {};
+    const windowStartMs = toUtcMillis(data.windowStartAt) || 0;
+    const withinWindow =
+      windowStartMs > 0 && nowMs - windowStartMs < RATE_LIMIT_WINDOW_MS;
+    const attempts = withinWindow ? Math.max(0, readInt(data.attempts, 0)) : 0;
+
+    if (attempts >= RATE_LIMIT_MAX_ATTEMPTS) {
+      throw new HttpsError(
+          "resource-exhausted",
+          limitMessage || "Too many attempts. Please wait 15 minutes and try again.",
+      );
+    }
+
+    const nextWindowStart = withinWindow ?
+      Timestamp.fromMillis(windowStartMs) :
+      Timestamp.fromMillis(nowMs);
+    transaction.set(
+        limitRef,
+        {
+          attempts: attempts + 1,
+          windowStartAt: nextWindowStart,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        {merge: true},
+    );
+  });
 }
 
 function firstDefined(...values) {
@@ -462,6 +519,8 @@ function applySeatStudentLinkWrites({
   studentId,
   fallbackStudentCode = "",
   studentUid,
+  deviceIdHash = "",
+  deviceLabel = "",
 }) {
   if (!studentSnap.exists || (studentSnap.data() || {}).isDeleted === true) {
     throw new HttpsError(
@@ -513,6 +572,12 @@ function applySeatStudentLinkWrites({
       {merge: true},
   );
 
+  const cleanDeviceHash = cleanText(deviceIdHash);
+  const existingBoundHash = appLinkSnap.exists ?
+    cleanText((appLinkSnap.data() || {}).boundDeviceIdHash) :
+    "";
+  const shouldBindOnLink = Boolean(cleanDeviceHash && !existingBoundHash);
+
   transaction.set(
       appLinkRef,
       {
@@ -524,6 +589,13 @@ function applySeatStudentLinkWrites({
         studentAuthUid: studentUid,
         globalStudentCode: cleanText(currentProfile.globalStudentCode),
         studentEmail: cleanText(currentProfile.email),
+        ...(shouldBindOnLink ?
+          {
+            boundDeviceIdHash: cleanDeviceHash,
+            boundDeviceLabel: cleanText(deviceLabel) || "Verified Phone",
+            deviceBoundAt: FieldValue.serverTimestamp(),
+          } :
+          {}),
         linkedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       },
@@ -557,8 +629,24 @@ function createRedeemStudentLinkCodeHandler({firestore, now = Date.now}) {
       );
     }
 
-    const codeRef = firestore.doc(`student_link_codes/${rawCode}`);
     const nowMs = now();
+    await consumeStudentRateLimit({
+      firestore,
+      collection: "student_link_rate_limits",
+      key: studentUid,
+      nowMs,
+      limitMessage: "Too many link code attempts. Please wait 15 minutes or request Owner Approval instead.",
+    });
+
+    const rawDeviceId = cleanText(request.data && request.data.deviceId);
+    const deviceIdHash = hashStudentDeviceId(rawDeviceId);
+    const deviceLabel = deviceIdHash ?
+      formatStudentDeviceLabel(
+          request.data && request.data.deviceLabel,
+          rawDeviceId,
+      ) :
+      "";
+    const codeRef = firestore.doc(`student_link_codes/${rawCode}`);
 
     return firestore.runTransaction(async (transaction) => {
       const codeSnap = await transaction.get(codeRef);
@@ -622,6 +710,8 @@ function createRedeemStudentLinkCodeHandler({firestore, now = Date.now}) {
         studentId,
         fallbackStudentCode: studentCode,
         studentUid,
+        deviceIdHash,
+        deviceLabel,
       });
 
       transaction.set(
@@ -806,10 +896,25 @@ function createGetStudentLibraryDashboardHandler({firestore, now = Date.now}) {
     }
 
     const studentData = studentSnap.data() || {};
+    const linkData = linkSnap.data() || {};
     const libData = libSnap.data() || {};
     const ownerData = ownerProfileSnap.data() || {};
     const subData = subSnap.data() || {};
     const settingsData = settingsSnap.exists ? (settingsSnap.data() || {}) : {};
+    const requireSingleDeviceLock =
+      typeof settingsData.requireSingleDeviceLock === "boolean" ?
+        settingsData.requireSingleDeviceLock :
+        true;
+    const boundDeviceIdHash = cleanText(linkData.boundDeviceIdHash);
+    const boundDeviceLabel = cleanText(linkData.boundDeviceLabel);
+    const incomingDeviceHash = hashStudentDeviceId(
+        request.data && request.data.deviceId,
+    );
+    const deviceBound = Boolean(boundDeviceIdHash);
+    const isCurrentDeviceAuthorized =
+      !requireSingleDeviceLock ||
+      !deviceBound ||
+      (Boolean(incomingDeviceHash) && incomingDeviceHash === boundDeviceIdHash);
 
     const shiftId = cleanText(studentData.shiftId);
     const shiftKey = normalizeShiftKey(shiftId);
@@ -932,6 +1037,10 @@ function createGetStudentLibraryDashboardHandler({firestore, now = Date.now}) {
           typeof settingsData.allowMultipleSessionsPerDay === "boolean" ?
             settingsData.allowMultipleSessionsPerDay :
             true,
+        requireSingleDeviceLock,
+        deviceBound,
+        isCurrentDeviceAuthorized,
+        boundDeviceLabel,
       },
       todayRecord:
         todayRecSnap.exists && todayRecSnap.data() ?
@@ -1022,6 +1131,42 @@ function createScanLibraryAttendanceQrHandler({firestore, now = Date.now}) {
       }
 
       const settings = settingsSnap.data() || {};
+      const linkData = linkSnap.data() || {};
+      const requireDeviceLock =
+        typeof settings.requireSingleDeviceLock === "boolean" ?
+          settings.requireSingleDeviceLock :
+          true;
+      const rawDeviceId = cleanText(request.data && request.data.deviceId);
+      const rawDeviceLabel = cleanText(request.data && request.data.deviceLabel);
+      const incomingDeviceHash = hashStudentDeviceId(rawDeviceId);
+      const existingDeviceHash = cleanText(linkData.boundDeviceIdHash);
+      const existingDeviceLabel =
+        cleanText(linkData.boundDeviceLabel) || "registered primary phone";
+      let pendingDeviceBind = null;
+
+      if (requireDeviceLock) {
+        if (!incomingDeviceHash) {
+          throw new HttpsError(
+              "failed-precondition",
+              "Device verification is required to mark attendance. Please update Suneha Student App and try again.",
+          );
+        }
+        if (existingDeviceHash && existingDeviceHash !== incomingDeviceHash) {
+          throw new HttpsError(
+              "permission-denied",
+              `Attendance is locked to your primary phone (${existingDeviceLabel}). Ask your Library Owner to reset your registered device before scanning from another phone.`,
+          );
+        }
+        if (!existingDeviceHash) {
+          pendingDeviceBind = {
+            boundDeviceIdHash: incomingDeviceHash,
+            boundDeviceLabel: formatStudentDeviceLabel(rawDeviceLabel, rawDeviceId),
+            deviceBoundAt: nowTs,
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+        }
+      }
+
       const expectedSecret = cleanText(settings.qrSecret);
       const expectedVersion = readInt(settings.qrVersion, 1);
       if (
@@ -1235,6 +1380,10 @@ function createScanLibraryAttendanceQrHandler({firestore, now = Date.now}) {
 
       transaction.set(recordRef, nextRecord, {merge: Boolean(previousRecord)});
 
+      if (pendingDeviceBind) {
+        transaction.set(linkRef, pendingDeviceBind, {merge: true});
+      }
+
       const nextSummary = applySummaryTransition(
           baseSummary,
           previousRecord,
@@ -1311,6 +1460,9 @@ exports.shared = {
   haversineDistanceMeters,
   assertVerifiedStudentCaller,
   applySeatStudentLinkWrites,
+  consumeStudentRateLimit,
+  hashStudentDeviceId,
+  formatStudentDeviceLabel,
 };
 
 exports._test = {
@@ -1319,6 +1471,9 @@ exports._test = {
   parseDeskQrPayload,
   haversineDistanceMeters,
   applySummaryTransition,
+  hashStudentDeviceId,
+  formatStudentDeviceLabel,
+  consumeStudentRateLimit,
   createCreateStudentLinkCodeHandler,
   createRedeemStudentLinkCodeHandler,
   createUnlinkStudentLibraryHandler,

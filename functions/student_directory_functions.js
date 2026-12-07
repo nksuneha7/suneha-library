@@ -32,6 +32,9 @@ const {
   haversineDistanceMeters,
   assertVerifiedStudentCaller,
   applySeatStudentLinkWrites,
+  consumeStudentRateLimit,
+  hashStudentDeviceId,
+  formatStudentDeviceLabel,
 } = shared;
 
 const STUDENT_APP_FEATURE_KEYS = [
@@ -152,6 +155,222 @@ function derivePublicLibraryId(ownerUid) {
 function sanitizeShortText(value, maxLen = 120) {
   const trimmed = cleanText(value);
   return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+const MAX_LIBRARY_PHOTOS = 4;
+
+function isTrustedPhotoUrl(rawUrl) {
+  const value = cleanText(rawUrl);
+  if (!value) return true;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "firebasestorage.googleapis.com" ||
+      host === "storage.googleapis.com" ||
+      host.endsWith(".googleusercontent.com")
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+function sanitizeLibraryPhotoUrls(rawUrls, rawCoverUrl) {
+  const normalized = [];
+  const seen = new Set();
+
+  const pushTrusted = (raw) => {
+    const url = cleanText(raw);
+    if (!url) return;
+    if (!isTrustedPhotoUrl(url)) {
+      throw new HttpsError("invalid-argument", "Invalid library photo URL.");
+    }
+    if (!seen.has(url)) {
+      seen.add(url);
+      normalized.push(url);
+    }
+  };
+
+  if (Array.isArray(rawUrls)) {
+    for (const item of rawUrls) {
+      pushTrusted(item);
+      if (normalized.length >= MAX_LIBRARY_PHOTOS) break;
+    }
+  }
+
+  const requestedCover = cleanText(rawCoverUrl);
+  if (requestedCover) {
+    if (!isTrustedPhotoUrl(requestedCover)) {
+      throw new HttpsError("invalid-argument", "Invalid cover photo URL.");
+    }
+    const ordered = [
+      requestedCover,
+      ...normalized.filter((u) => u !== requestedCover),
+    ].slice(0, MAX_LIBRARY_PHOTOS);
+    return {
+      coverPhotoUrl: ordered[0] || "",
+      photoUrls: ordered,
+    };
+  }
+
+  return {
+    coverPhotoUrl: normalized[0] || "",
+    photoUrls: normalized,
+  };
+}
+
+function readStoredLibraryPhotos(docData) {
+  const data = docData || {};
+  const list = Array.isArray(data.photoUrls) ?
+    data.photoUrls
+        .map((u) => cleanText(u))
+        .filter((u) => u && isTrustedPhotoUrl(u)) :
+    [];
+  const deduped = [];
+  const seen = new Set();
+  const cover = cleanText(data.coverPhotoUrl);
+  if (cover && isTrustedPhotoUrl(cover)) {
+    seen.add(cover);
+    deduped.push(cover);
+  }
+  for (const url of list) {
+    if (!seen.has(url)) {
+      seen.add(url);
+      deduped.push(url);
+    }
+    if (deduped.length >= MAX_LIBRARY_PHOTOS) break;
+  }
+  return {
+    coverPhotoUrl: deduped[0] || "",
+    photoUrls: deduped,
+  };
+}
+
+function normalizeClaimCode(raw) {
+  return cleanText(raw).toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function normalizeClaimSeat(raw) {
+  const cleaned = cleanText(raw).toUpperCase().replace(/[^A-Z0-9]/g, " ");
+  if (!cleaned) return "";
+  return cleaned
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => (/^[0-9]+$/.test(part) ? String(Number.parseInt(part, 10)) : part))
+      .join("-");
+}
+
+function normalizeClaimPhone(raw) {
+  const digits = cleanText(raw).replace(/[^0-9]/g, "");
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+function normalizeClaimName(raw) {
+  return cleanText(raw).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function maskPhoneLast4(rawPhone) {
+  const digits = cleanText(rawPhone).replace(/[^0-9]/g, "");
+  if (digits.length < 4) return "";
+  return `••••${digits.slice(-4)}`;
+}
+
+function evaluateSeatClaimMatch({
+  claim,
+  activeStudents = [],
+  linkedStudentIds = new Set(),
+}) {
+  const targetCode = normalizeClaimCode(claim.claimedStudentCode);
+  const targetSeat = normalizeClaimSeat(claim.claimedSeatNumber || claim.requestedSeatNumber);
+  const targetPhone = normalizeClaimPhone(claim.studentPhone);
+  const targetName = normalizeClaimName(claim.studentName);
+
+  let best = null;
+  let bestScore = 0;
+
+  for (const stu of activeStudents) {
+    if (!stu || !stu.id || linkedStudentIds.has(stu.id)) continue;
+    const stuCode = normalizeClaimCode(stu.studentCode);
+    const stuSeat = normalizeClaimSeat(stu.seatId || stu.seatNumber);
+    const stuPhone = normalizeClaimPhone(stu.phoneNumber || stu.mobile);
+    const stuName = normalizeClaimName(stu.studentName);
+
+    const codeMatch = Boolean(targetCode && stuCode && targetCode === stuCode);
+    const seatMatch = Boolean(targetSeat && stuSeat && targetSeat === stuSeat);
+    const phoneMatch = Boolean(
+        targetPhone && targetPhone.length >= 7 && stuPhone && targetPhone === stuPhone,
+    );
+    const nameMatch = Boolean(
+        targetName &&
+        stuName &&
+        (targetName === stuName ||
+          (targetName.length >= 3 && stuName.includes(targetName)) ||
+          (stuName.length >= 3 && targetName.includes(stuName))),
+    );
+
+    const matchedFields = [];
+    let score = 0;
+    if (codeMatch) {
+      matchedFields.push("studentId");
+      score += 40;
+    }
+    if (phoneMatch) {
+      matchedFields.push("phone");
+      score += 35;
+    }
+    if (seatMatch) {
+      matchedFields.push("seat");
+      score += 35;
+    }
+    if (nameMatch) {
+      matchedFields.push("name");
+      score += 20;
+    }
+    if (score === 0) continue;
+
+    let level = "none";
+    if (codeMatch && phoneMatch && (seatMatch || nameMatch)) {
+      level = "exact";
+    } else if (
+      (phoneMatch && seatMatch) ||
+      (codeMatch && (seatMatch || nameMatch)) ||
+      (phoneMatch && nameMatch) ||
+      score >= 40
+    ) {
+      level = "partial";
+    }
+    if (level === "none") continue;
+
+    if (
+      !best ||
+      (level === "exact" && best.claimMatchLevel !== "exact") ||
+      (level === best.claimMatchLevel && score > bestScore)
+    ) {
+      bestScore = score;
+      best = {
+        claimMatchLevel: level,
+        matchedStudentDocId: cleanText(stu.id),
+        matchedStudentName: cleanText(stu.studentName),
+        matchedStudentCode: cleanText(stu.studentCode),
+        matchedSeatNumber: cleanText(stu.seatId),
+        matchedRoomName: cleanText(stu.roomName),
+        matchedPhoneHint: maskPhoneLast4(stu.phoneNumber || stu.mobile),
+        matchedFields,
+      };
+    }
+  }
+
+  return best || {
+    claimMatchLevel: "none",
+    matchedStudentDocId: "",
+    matchedStudentName: "",
+    matchedStudentCode: "",
+    matchedSeatNumber: "",
+    matchedRoomName: "",
+    matchedPhoneHint: "",
+    matchedFields: [],
+  };
 }
 
 function sanitizeFacilities(rawList) {
@@ -597,10 +816,10 @@ function buildRoomAndSeatInventory({
   return {roomOptions, vacantSeats};
 }
 
-async function defaultUploadJoinRequestPhoto({
-  studentUid,
-  requestId,
+async function defaultUploadPhotoToStorage({
+  folderPath,
   photoBase64,
+  errorSubject = "photo",
 }) {
   const cleanB64 = cleanText(photoBase64).replace(/^data:image\/[a-zA-Z+]+;base64,/, "");
   if (!cleanB64) return "";
@@ -608,15 +827,15 @@ async function defaultUploadJoinRequestPhoto({
   try {
     buffer = Buffer.from(cleanB64, "base64");
   } catch (_) {
-    throw new HttpsError("invalid-argument", "Invalid student photo data.");
+    throw new HttpsError("invalid-argument", `Invalid ${errorSubject} data.`);
   }
   if (!buffer || buffer.length === 0) {
-    throw new HttpsError("invalid-argument", "Selected student photo is empty.");
+    throw new HttpsError("invalid-argument", `Selected ${errorSubject} is empty.`);
   }
   if (buffer.length > 380 * 1024) {
     throw new HttpsError(
         "invalid-argument",
-        "Student photo is too large. Please choose a smaller photo.",
+        `Selected ${errorSubject} is too large. Please choose a smaller photo.`,
     );
   }
   const isJpeg = buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xd8;
@@ -647,7 +866,7 @@ async function defaultUploadJoinRequestPhoto({
   } catch (_) {
     bucket = getStorage().bucket(fallbackBucket);
   }
-  const filePath = `student_join_photos/${studentUid}/${requestId}.${ext}`;
+  const filePath = `${folderPath}.${ext}`;
   const downloadToken = crypto.randomUUID();
   const file = bucket.file(filePath);
   await file.save(buffer, {
@@ -661,6 +880,30 @@ async function defaultUploadJoinRequestPhoto({
     },
   });
   return `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(filePath)}?alt=media&token=${downloadToken}`;
+}
+
+async function defaultUploadJoinRequestPhoto({
+  studentUid,
+  requestId,
+  photoBase64,
+}) {
+  return defaultUploadPhotoToStorage({
+    folderPath: `student_join_photos/${studentUid}/${requestId}`,
+    photoBase64,
+    errorSubject: "student photo",
+  });
+}
+
+async function defaultUploadLibraryPhoto({
+  ownerUid,
+  photoId,
+  photoBase64,
+}) {
+  return defaultUploadPhotoToStorage({
+    folderPath: `library_listing_photos/${ownerUid}/${photoId}`,
+    photoBase64,
+    errorSubject: "library photo",
+  });
 }
 
 async function safePatchPublicVisibility(firestore, publicId, patch) {
@@ -692,6 +935,7 @@ async function assertVerifiedOwner({firestore, firebaseAuth, request}) {
 function createManageStudentAppDirectoryHandler({
   firestore,
   firebaseAuth,
+  uploadLibraryPhoto = defaultUploadLibraryPhoto,
   now = Date.now,
 }) {
   return async (request) => {
@@ -831,6 +1075,7 @@ function createManageStudentAppDirectoryHandler({
         facilities: Array.isArray(cfgData.facilities) ?
           sanitizeFacilities(cfgData.facilities) :
           [],
+        ...readStoredLibraryPhotos(cfgData),
         shifts: summaries,
         shiftOptions: options,
         roomOptions,
@@ -846,19 +1091,67 @@ function createManageStudentAppDirectoryHandler({
           .collection("library_join_requests")
           .where("ownerUid", "==", ownerUid)
           .get();
-      const rows = (snap.docs || [])
+      const rawDocs = (snap.docs || []).filter(
+          (docSnap) =>
+            cleanText((docSnap.data() || {}).status).toLowerCase() !== "cancelled",
+      );
+      const hasPendingClaims = rawDocs.some((docSnap) => {
+        const d = docSnap.data() || {};
+        return (
+          cleanText(d.requestType).toLowerCase() === "seat_claim" &&
+          (cleanText(d.status).toLowerCase() || "pending") === "pending"
+        );
+      });
+
+      let activeStudents = [];
+      const linkedStudentIds = new Set();
+      if (hasPendingClaims) {
+        const [studentsSnap, linksSnap] = await Promise.all([
+          firestore.collection(`${libPath}/students`).get(),
+          firestore.collection(`${libPath}/student_app_links`).get(),
+        ]);
+        for (const linkDoc of linksSnap.docs || []) {
+          const ld = linkDoc.data() || {};
+          if (cleanText(ld.studentAuthUid)) {
+            linkedStudentIds.add(linkDoc.id);
+          }
+        }
+        activeStudents = (studentsSnap.docs || [])
+            .map((doc) => ({id: doc.id, ...(doc.data() || {})}))
+            .filter((s) => s.isDeleted !== true);
+      }
+
+      const rows = rawDocs
           .map((docSnap) => {
             const d = docSnap.data() || {};
             const status = cleanText(d.status) || "pending";
-            if (status.toLowerCase() === "cancelled") return null;
             const reqMs = toUtcMillis(d.requestedAt) || toUtcMillis(d.createdAt) || nowMs;
             const requestedFee =
               d.requestedFee !== undefined && d.requestedFee !== null ?
                 readInt(d.requestedFee, 0) || null :
                 null;
+            const requestType = cleanText(d.requestType) || "new_admission";
+            const claimVerification =
+              requestType === "seat_claim" && status.toLowerCase() === "pending" ?
+                evaluateSeatClaimMatch({
+                  claim: d,
+                  activeStudents,
+                  linkedStudentIds,
+                }) :
+                {
+                  claimMatchLevel: "none",
+                  matchedStudentDocId: "",
+                  matchedStudentName: "",
+                  matchedStudentCode: "",
+                  matchedSeatNumber: "",
+                  matchedRoomName: "",
+                  matchedPhoneHint: "",
+                  matchedFields: [],
+                };
             return {
               id: docSnap.id,
               publicLibraryId: cleanText(d.publicLibraryId),
+              requestType,
               studentUid: cleanText(d.studentUid),
               globalStudentCode: cleanText(d.globalStudentCode),
               studentEmail: cleanText(d.studentEmail),
@@ -868,6 +1161,8 @@ function createManageStudentAppDirectoryHandler({
               address: cleanText(d.address),
               gender: cleanText(d.gender),
               studentPhotoUrl: cleanText(d.studentPhotoUrl),
+              claimedStudentCode: cleanText(d.claimedStudentCode),
+              claimedSeatNumber: cleanText(d.claimedSeatNumber),
               requestedShiftId: cleanText(d.requestedShiftId),
               requestedShift: cleanText(d.requestedShift) || "Any Shift",
               requestedFee,
@@ -884,10 +1179,10 @@ function createManageStudentAppDirectoryHandler({
               assignedStudentCode: cleanText(d.assignedStudentCode),
               assignedSeatNumber: cleanText(d.assignedSeatNumber),
               assignedRoomName: cleanText(d.assignedRoomName),
+              ...claimVerification,
               _sortMs: reqMs,
             };
           })
-          .filter(Boolean)
           .sort((a, b) => b._sortMs - a._sortMs)
           .map(({_sortMs, ...rest}) => rest);
       return {requests: rows};
@@ -919,6 +1214,22 @@ function createManageStudentAppDirectoryHandler({
       );
     }
 
+    if (action === "uploadLibraryPhoto") {
+      const photoBase64 = cleanText(data.photoBase64);
+      if (!photoBase64) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Please select a library photo to upload.",
+        );
+      }
+      const photoUrl = await uploadLibraryPhoto({
+        ownerUid,
+        photoId: `${nowMs}_${crypto.randomUUID().slice(0, 8)}`,
+        photoBase64,
+      });
+      return {photoUrl};
+    }
+
     if (action === "saveListing") {
       const isPublished = data.isPublished === true;
       const shareShifts = data.shareShifts !== false;
@@ -936,6 +1247,7 @@ function createManageStudentAppDirectoryHandler({
       const contactPhone = sanitizeShortText(data.contactPhone, 24);
       const timings = sanitizeShortText(data.timings, 80) || "6:00 AM – 10:00 PM";
       const facilities = sanitizeFacilities(data.facilities);
+      const photos = sanitizeLibraryPhotoUrls(data.photoUrls, data.coverPhotoUrl);
       const coords = sanitizeCoordinates(data.lat, data.lng);
       const monthlyFeeRaw = data.monthlyFee;
       const parsedManualFee =
@@ -1033,6 +1345,8 @@ function createManageStudentAppDirectoryHandler({
         contactPhone,
         timings,
         facilities,
+        coverPhotoUrl: photos.coverPhotoUrl,
+        photoUrls: photos.photoUrls,
         shifts: shareShifts ? summaries : [],
         shiftOptions: shareShifts ? options : [],
         roomOptions: shareRooms ? roomOptions : [],
@@ -1175,6 +1489,8 @@ function createManageStudentAppDirectoryHandler({
           libraryName,
           studentId,
           studentUid,
+          deviceIdHash: cleanText(reqData.requestDeviceIdHash),
+          deviceLabel: cleanText(reqData.requestDeviceLabel),
         });
 
         const existingStudentData = studentSnap.data() || {};
@@ -1269,6 +1585,38 @@ function createManageStudentAppDirectoryHandler({
             {merge: true},
         );
         return {rejected: true, requestId};
+      });
+    }
+
+    if (action === "resetStudentDevice") {
+      const studentId = cleanText(data.studentId);
+      if (!studentId) {
+        throw new HttpsError("invalid-argument", "Student ID is required.");
+      }
+
+      const appLinkRef = firestore.doc(
+          `${libPath}/student_app_links/${studentId}`,
+      );
+      return firestore.runTransaction(async (transaction) => {
+        const linkSnap = await transaction.get(appLinkRef);
+        if (!linkSnap.exists || !cleanText((linkSnap.data() || {}).studentAuthUid)) {
+          throw new HttpsError(
+              "not-found",
+              "This student is not currently linked to Suneha Student App.",
+          );
+        }
+        transaction.set(
+            appLinkRef,
+            {
+              boundDeviceIdHash: FieldValue.delete(),
+              boundDeviceLabel: FieldValue.delete(),
+              deviceBoundAt: FieldValue.delete(),
+              deviceResetAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            {merge: true},
+        );
+        return {reset: true, studentId};
       });
     }
 
@@ -1467,6 +1815,7 @@ function createStudentLibraryDirectoryHandler({
           contactPhone: cleanText(pub.contactPhone),
           timings: cleanText(pub.timings) || "6:00 AM – 10:00 PM",
           facilities: Array.isArray(pub.facilities) ? pub.facilities : [],
+          ...readStoredLibraryPhotos(pub),
           shareShifts,
           shareRooms,
           shifts: shareShifts ? summaries : [],
@@ -1681,6 +2030,7 @@ function createStudentLibraryDirectoryHandler({
               contactPhone: cleanText(pub.contactPhone),
               timings: cleanText(pub.timings) || "6:00 AM – 10:00 PM",
               facilities: Array.isArray(pub.facilities) ? pub.facilities : [],
+              ...readStoredLibraryPhotos(pub),
               shareShifts,
               shareRooms,
               shifts: shareShifts && Array.isArray(pub.shifts) ? pub.shifts : [],
@@ -1819,6 +2169,41 @@ function createStudentLibraryDirectoryHandler({
       );
       const reqRef = firestore.collection("library_join_requests").doc();
 
+      if (!studentPhotoBase64 && !isTrustedPhotoUrl(rawStudentPhotoUrl)) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Student photo URL must be a trusted HTTPS Firebase/Google image URL.",
+        );
+      }
+
+      // Pre-validate listing visibility before uploading any photo payload.
+      const [prePubSnap, preOwnerMapSnap] = await Promise.all([
+        publicRef.get(),
+        ownerMapRef.get(),
+      ]);
+      if (!prePubSnap.exists || !preOwnerMapSnap.exists) {
+        throw new HttpsError("not-found", "Library listing not found.");
+      }
+      const prePubData = prePubSnap.data() || {};
+      if (prePubData.isPublished !== true) {
+        throw new HttpsError(
+            "failed-precondition",
+            "This library is currently not visible in Student App.",
+        );
+      }
+      if (prePubData.acceptingJoinRequests === false) {
+        throw new HttpsError(
+            "failed-precondition",
+            "This library is not accepting online join requests right now.",
+        );
+      }
+
+      const rawDeviceId = cleanText(data.deviceId);
+      const requestDeviceIdHash = hashStudentDeviceId(rawDeviceId);
+      const requestDeviceLabel = requestDeviceIdHash ?
+        formatStudentDeviceLabel(data.deviceLabel, rawDeviceId) :
+        "";
+
       let studentPhotoUrl = "";
       if (studentPhotoBase64) {
         studentPhotoUrl = await uploadPhoto({
@@ -1826,7 +2211,7 @@ function createStudentLibraryDirectoryHandler({
           requestId: reqRef.id,
           photoBase64: studentPhotoBase64,
         });
-      } else if (/^https:\/\//i.test(rawStudentPhotoUrl)) {
+      } else if (rawStudentPhotoUrl) {
         studentPhotoUrl = rawStudentPhotoUrl.slice(0, 500);
       }
 
@@ -2032,6 +2417,7 @@ function createStudentLibraryDirectoryHandler({
 
         transaction.set(reqRef, {
           id: reqRef.id,
+          requestType: "new_admission",
           publicLibraryId,
           ownerUid,
           libraryId: DEFAULT_LIBRARY_ID,
@@ -2046,6 +2432,9 @@ function createStudentLibraryDirectoryHandler({
           address,
           gender,
           studentPhotoUrl,
+          ...(requestDeviceIdHash ?
+            {requestDeviceIdHash, requestDeviceLabel} :
+            {}),
           requestedShiftId: finalShiftId,
           requestedShift: finalShiftLabel,
           requestedFee: finalFee,
@@ -2066,6 +2455,7 @@ function createStudentLibraryDirectoryHandler({
             id: reqRef.id,
             libraryId: publicLibraryId,
             libraryName,
+            requestType: "new_admission",
             studentName,
             studentPhone: phoneDigits,
             requestedShiftId: finalShiftId || null,
@@ -2074,6 +2464,187 @@ function createStudentLibraryDirectoryHandler({
             requestedRoomName: finalRoomName || null,
             requestedSeatNumber: finalSeatNumber || null,
             studentPhotoUrl: studentPhotoUrl || null,
+            requestedAt: requestedAtIso,
+            status: "pending",
+            notes: notes || null,
+          },
+        };
+      });
+    }
+
+    if (action === "submitSeatClaimRequest") {
+      if (cleanText(profileData.linkedLibraryOwnerUid)) {
+        throw new HttpsError(
+            "failed-precondition",
+            "You are already linked to a library seat. Disconnect first before claiming another seat.",
+        );
+      }
+
+      const publicLibraryId = cleanText(data.publicLibraryId);
+      const studentName = sanitizeShortText(
+          data.studentName || profileData.displayName,
+          80,
+      );
+      const claimedSeatNumber = sanitizeShortText(data.claimedSeatNumber, 30);
+      const claimedStudentCode = sanitizeShortText(
+          data.claimedStudentCode,
+          24,
+      ).toUpperCase();
+      const rawPhone = cleanText(data.studentPhone || profileData.phone);
+      const phoneDigits = rawPhone.replace(/[^0-9+]/g, "");
+      const notes = sanitizeShortText(data.notes, 200);
+      const rawDeviceId = cleanText(data.deviceId);
+      const requestDeviceIdHash = hashStudentDeviceId(rawDeviceId);
+      const requestDeviceLabel = requestDeviceIdHash ?
+        formatStudentDeviceLabel(data.deviceLabel, rawDeviceId) :
+        "";
+
+      if (!publicLibraryId) {
+        throw new HttpsError("invalid-argument", "Select your library first.");
+      }
+      if (studentName.length < 2) {
+        throw new HttpsError("invalid-argument", "Enter your full name.");
+      }
+      if (!claimedSeatNumber) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Enter your current Seat Number (e.g. A-04).",
+        );
+      }
+      if (phoneDigits.length < 7 || phoneDigits.length > 16) {
+        throw new HttpsError(
+            "invalid-argument",
+            "Enter the phone number registered with your library.",
+        );
+      }
+
+      await consumeStudentRateLimit({
+        firestore,
+        collection: "student_claim_rate_limits",
+        key: studentUid,
+        nowMs,
+        limitMessage: "Too many seat verification attempts. Please wait 15 minutes and try again.",
+      });
+
+      const existingSnap = await firestore
+          .collection("library_join_requests")
+          .where("studentUid", "==", studentUid)
+          .get();
+
+      let pendingCount = 0;
+      for (const docSnap of existingSnap.docs || []) {
+        const item = docSnap.data() || {};
+        if (cleanText(item.status).toLowerCase() !== "pending") continue;
+        pendingCount += 1;
+        if (cleanText(item.publicLibraryId) === publicLibraryId) {
+          throw new HttpsError(
+              "already-exists",
+              "Your verification request for this library is already pending owner approval.",
+          );
+        }
+      }
+      if (pendingCount >= 5) {
+        throw new HttpsError(
+            "resource-exhausted",
+            "You can keep up to 5 pending requests at a time.",
+        );
+      }
+
+      const publicRef = firestore.doc(`public_libraries/${publicLibraryId}`);
+      const ownerMapRef = firestore.doc(
+          `public_library_owners/${publicLibraryId}`,
+      );
+      const reqRef = firestore.collection("library_join_requests").doc();
+
+      return firestore.runTransaction(async (transaction) => {
+        const [publicSnap, ownerMapSnap] = await Promise.all([
+          transaction.get(publicRef),
+          transaction.get(ownerMapRef),
+        ]);
+
+        if (!publicSnap.exists || !ownerMapSnap.exists) {
+          throw new HttpsError("not-found", "Library listing not found.");
+        }
+        const pubData = publicSnap.data() || {};
+        if (pubData.isPublished !== true) {
+          throw new HttpsError(
+              "failed-precondition",
+              "This library is currently not visible in Student App.",
+          );
+        }
+        if (pubData.acceptingJoinRequests === false) {
+          throw new HttpsError(
+              "failed-precondition",
+              "This library is not accepting online verification requests right now.",
+          );
+        }
+
+        const ownerUid = cleanText((ownerMapSnap.data() || {}).ownerUid);
+        const ownerSubSnap = await transaction.get(
+            firestore.doc(`users/${ownerUid}/subscription/current`),
+        );
+        const ownerSubData = ownerSubSnap.data() || {};
+        const subPlanId = cleanText(ownerSubData.planId);
+        const planSnap = subPlanId ?
+          await transaction.get(firestore.doc(`plans/${subPlanId}`)) :
+          null;
+        const entitlement = resolveStudentAppEntitlement({
+          subData: ownerSubData,
+          planData: planSnap && planSnap.exists ? planSnap.data() : null,
+          nowMs,
+        });
+        if (!entitlement.canAccessStudentApp) {
+          throw new HttpsError(
+              "failed-precondition",
+              "This library is temporarily unavailable for online requests.",
+          );
+        }
+
+        const libraryName = cleanText(pubData.name) || "Suneha Library";
+        const libraryCode =
+          cleanText(pubData.libraryCode) || DEFAULT_LIBRARY_ID;
+        const requestedAtIso = new Date(nowMs).toISOString();
+
+        // Store ONLY student-submitted fields (zero server match leaks on student-readable doc).
+        transaction.set(reqRef, {
+          id: reqRef.id,
+          requestType: "seat_claim",
+          publicLibraryId,
+          ownerUid,
+          libraryId: DEFAULT_LIBRARY_ID,
+          libraryCode,
+          libraryName,
+          studentUid,
+          globalStudentCode: cleanText(profileData.globalStudentCode),
+          studentEmail: cleanText(profileData.email),
+          studentName,
+          studentPhone: phoneDigits,
+          claimedStudentCode,
+          claimedSeatNumber,
+          ...(requestDeviceIdHash ?
+            {requestDeviceIdHash, requestDeviceLabel} :
+            {}),
+          requestedShift: "Existing Seat",
+          requestedSeatNumber: claimedSeatNumber,
+          notes,
+          status: "pending",
+          requestedAt: Timestamp.fromMillis(nowMs),
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        return {
+          request: {
+            id: reqRef.id,
+            libraryId: publicLibraryId,
+            libraryName,
+            requestType: "seat_claim",
+            studentName,
+            studentPhone: phoneDigits,
+            claimedStudentCode: claimedStudentCode || null,
+            claimedSeatNumber,
+            requestedShift: "Existing Seat",
+            requestedSeatNumber: claimedSeatNumber,
             requestedAt: requestedAtIso,
             status: "pending",
             notes: notes || null,
@@ -2137,6 +2708,9 @@ function createStudentLibraryDirectoryHandler({
               id: docSnap.id,
               libraryId: cleanText(d.publicLibraryId),
               libraryName: cleanText(d.libraryName),
+              requestType: cleanText(d.requestType) || "new_admission",
+              claimedStudentCode: cleanText(d.claimedStudentCode) || null,
+              claimedSeatNumber: cleanText(d.claimedSeatNumber) || null,
               studentName: cleanText(d.studentName),
               studentPhone: cleanText(d.studentPhone),
               requestedShiftId: cleanText(d.requestedShiftId) || null,
@@ -2180,6 +2754,7 @@ exports._test = {
   derivePublicLibraryId,
   sanitizeFacilities,
   sanitizeCoordinates,
+  sanitizeLibraryPhotoUrls,
   buildShiftSummaries,
   buildRoomAndSeatInventory,
   createManageStudentAppDirectoryHandler,

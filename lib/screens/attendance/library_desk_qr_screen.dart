@@ -41,6 +41,7 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
   bool _isLoading = true;
   bool _isSaving = false;
   bool _allowMultipleSessions = true;
+  bool _requireSingleDeviceLock = true;
   AttendanceQrMode _selectedMode = AttendanceQrMode.printedSimple;
   String? _error;
 
@@ -69,6 +70,7 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
     _settings = s;
     _selectedMode = s.qrMode;
     _allowMultipleSessions = s.allowMultipleSessionsPerDay;
+    _requireSingleDeviceLock = s.requireSingleDeviceLock;
     _radiusController.text = s.allowedRadiusMeters.toString();
     _gapController.text = s.minCheckoutGapMinutes.toString();
     _latController.text = s.libraryLat?.toStringAsFixed(6) ?? '';
@@ -84,11 +86,12 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
       final settingsFuture = widget.loadSettingsFn != null
           ? widget.loadSettingsFn!()
           : AttendanceService.instance.loadOrCreateSettings();
-      final nameFuture = AttendanceService.instance.currentOwnerUidOrNull != null
-          ? LibraryBrandingService()
-              .loadCurrentLibraryName()
-              .catchError((_) => 'Suneha Library')
-          : Future<String>.value('Suneha Library');
+      final nameFuture =
+          AttendanceService.instance.currentOwnerUidOrNull != null
+              ? LibraryBrandingService()
+                  .loadCurrentLibraryName()
+                  .catchError((_) => 'Suneha Library')
+              : Future<String>.value('Suneha Library');
 
       final results = await Future.wait<dynamic>(<Future<dynamic>>[
         settingsFuture,
@@ -264,6 +267,7 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
       allowedRadiusMeters: parsedRadius.clamp(20, 1000),
       minCheckoutGapMinutes: parsedGap.clamp(0, 180),
       allowMultipleSessionsPerDay: _allowMultipleSessions,
+      requireSingleDeviceLock: _requireSingleDeviceLock,
       libraryLat: lat,
       libraryLng: lng,
       clearLocation: lat == null || lng == null,
@@ -700,6 +704,22 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
             ),
             subtitle: const Text(
               'Lets students scan out for breaks and check back in later',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+          SwitchListTile.adaptive(
+            key: const ValueKey('toggle-single-device-lock'),
+            contentPadding: EdgeInsets.zero,
+            value: _requireSingleDeviceLock,
+            onChanged: isReadOnly
+                ? null
+                : (v) => setState(() => _requireSingleDeviceLock = v),
+            title: const Text(
+              'Single-Phone Device Lock (Anti-Proxy)',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+            ),
+            subtitle: const Text(
+              'Restricts Desk QR attendance to each student\'s primary phone. Reset anytime from Student Profile.',
               style: TextStyle(fontSize: 12),
             ),
           ),

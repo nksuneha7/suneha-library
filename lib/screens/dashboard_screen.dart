@@ -34,6 +34,7 @@ import 'package:my123/screens/shifts/add_shift_screen.dart';
 import 'package:my123/screens/shifts/shift_screen.dart';
 import 'subscription/subscription_plan_screen.dart';
 import 'student_app_setup_screen.dart';
+import 'student_requests_screen.dart';
 import 'subscription_access_gate.dart';
 import 'support/help_support_screen.dart';
 import '../widgets/global_search_button.dart';
@@ -731,8 +732,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     await oldFeesSub?.cancel();
     await oldExpensesSub?.cancel();
 
-    if (!_isCurrentSession(session) ||
-        financeFilter != selectedFilter) {
+    if (!_isCurrentSession(session) || financeFilter != selectedFilter) {
       return;
     }
 
@@ -774,124 +774,106 @@ class _DashboardScreenState extends State<DashboardScreen> {
     bool expensesReady = false;
 
     void publishFinance() {
-      if (!_isCurrentSession(session) ||
-          financeFilter != selectedFilter) {
+      if (!_isCurrentSession(session) || financeFilter != selectedFilter) {
         return;
       }
 
-      final expected =
-          collection + totalPending;
+      final expected = collection + totalPending;
 
       setState(() {
         financeCollection = collection;
 
-        financePending =
-            totalPending;
+        financePending = totalPending;
 
-        financeExpenses =
-            expenses;
+        financeExpenses = expenses;
 
-        financeProfit =
-            collection - expenses;
+        financeProfit = collection - expenses;
 
-        financeExpected =
-            expected;
+        financeExpected = expected;
 
-        financeRecoveryRate =
-        expected <= 0
-            ? 0
-            : (collection / expected) * 100;
+        financeRecoveryRate = expected <= 0 ? 0 : (collection / expected) * 100;
 
-        financeLoading =
-        !(feesReady && expensesReady);
+        financeLoading = !(feesReady && expensesReady);
       });
     }
 
-    final feesQuery =
-    FirestoreService.instance.feeTransactionsRef.where(
+    final feesQuery = FirestoreService.instance.feeTransactionsRef.where(
       'createdAt',
       isGreaterThanOrEqualTo: startTimestamp,
     );
 
-    final expensesQuery =
-    FirestoreService.instance.expensesRef.where(
+    final expensesQuery = FirestoreService.instance.expensesRef.where(
       'createdAt',
       isGreaterThanOrEqualTo: startTimestamp,
     );
 
-    _financeFeesSub =
-        feesQuery.snapshots().listen(
-              (snapshot) {
-            if (!_isCurrentSession(session) ||
-                financeFilter != selectedFilter) {
-              return;
-            }
+    _financeFeesSub = feesQuery.snapshots().listen(
+      (snapshot) {
+        if (!_isCurrentSession(session) || financeFilter != selectedFilter) {
+          return;
+        }
 
-            double nextCollection = 0;
+        double nextCollection = 0;
 
-            for (final doc in snapshot.docs) {
-              nextCollection +=
-                  _toDouble(
-                    doc.data()['amount'],
-                  );
-            }
+        for (final doc in snapshot.docs) {
+          nextCollection += _toDouble(
+            doc.data()['amount'],
+          );
+        }
 
-            collection = nextCollection;
-            feesReady = true;
+        collection = nextCollection;
+        feesReady = true;
 
-            publishFinance();
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            debugPrint(
-              'Finance fee stream error: $error',
-            );
-
-            _boundFinanceFilter = null;
-
-            if (mounted) {
-              setState(() {
-                financeLoading = false;
-              });
-            }
-          },
+        publishFinance();
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        debugPrint(
+          'Finance fee stream error: $error',
         );
 
-    _financeExpensesSub =
-        expensesQuery.snapshots().listen(
-              (snapshot) {
-            if (!_isCurrentSession(session) ||
-                financeFilter != selectedFilter) {
-              return;
-            }
+        _boundFinanceFilter = null;
 
-            double nextExpenses = 0;
+        if (mounted) {
+          setState(() {
+            financeLoading = false;
+          });
+        }
+      },
+    );
 
-            for (final doc in snapshot.docs) {
-              nextExpenses +=
-                  _toDouble(
-                    doc.data()['amount'],
-                  );
-            }
+    _financeExpensesSub = expensesQuery.snapshots().listen(
+      (snapshot) {
+        if (!_isCurrentSession(session) || financeFilter != selectedFilter) {
+          return;
+        }
 
-            expenses = nextExpenses;
-            expensesReady = true;
+        double nextExpenses = 0;
 
-            publishFinance();
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            debugPrint(
-              'Finance expense stream error: $error',
-            );
+        for (final doc in snapshot.docs) {
+          nextExpenses += _toDouble(
+            doc.data()['amount'],
+          );
+        }
 
-            _boundFinanceFilter = null;
+        expenses = nextExpenses;
+        expensesReady = true;
 
-            if (mounted) {
-              setState(() {
-                financeLoading = false;
-              });
-            }
-          },
+        publishFinance();
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        debugPrint(
+          'Finance expense stream error: $error',
         );
+
+        _boundFinanceFilter = null;
+
+        if (mounted) {
+          setState(() {
+            financeLoading = false;
+          });
+        }
+      },
+    );
   }
 
   void _applySearch() {
@@ -1144,9 +1126,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   _drawerItem(
                     icon: Icons.phonelink_setup_rounded,
                     title: 'Set Student App',
-                    subtitle: 'Student Profile, GPS & Nearby App Listing',
+                    subtitle: 'Library Profile, Photos, GPS & Visibility',
                     color: const Color(0xff6d28d9),
                     onTap: () => _openPage(const StudentAppSetupScreen()),
+                  ),
+                  _drawerItem(
+                    icon: Icons.how_to_reg_rounded,
+                    title: 'Student Requests',
+                    subtitle: 'Approve Join & Seat Claim Requests',
+                    color: const Color(0xff2563eb),
+                    onTap: () => _openPage(const StudentRequestsScreen()),
                   ),
                   _drawerItem(
                     icon: Icons.workspace_premium_rounded,
@@ -2412,55 +2401,59 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           child: ClipOval(
                             child: s.photoUrl.trim().isNotEmpty
                                 ? CachedNetworkImage(
-                              imageUrl: s.photoUrl.trim(),
-                              fit: BoxFit.cover,
-                              memCacheWidth: 180,
-                              memCacheHeight: 180,
-                              placeholder: (context, url) {
-                                return Container(
-                                  color: const Color(0xffede9fe),
-                                  alignment: Alignment.center,
-                                  child: const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Color(0xff7c3aed),
-                                    ),
-                                  ),
-                                );
-                              },
-                              errorWidget: (context, url, error) {
-                                return Container(
-                                  color: const Color(0xffede9fe),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    s.studentName.trim().isEmpty
-                                        ? 'S'
-                                        : s.studentName.trim()[0].toUpperCase(),
-                                    style: const TextStyle(
-                                      color: Color(0xff7c3aed),
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                );
-                              },
-                            )
+                                    imageUrl: s.photoUrl.trim(),
+                                    fit: BoxFit.cover,
+                                    memCacheWidth: 180,
+                                    memCacheHeight: 180,
+                                    placeholder: (context, url) {
+                                      return Container(
+                                        color: const Color(0xffede9fe),
+                                        alignment: Alignment.center,
+                                        child: const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Color(0xff7c3aed),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    errorWidget: (context, url, error) {
+                                      return Container(
+                                        color: const Color(0xffede9fe),
+                                        alignment: Alignment.center,
+                                        child: Text(
+                                          s.studentName.trim().isEmpty
+                                              ? 'S'
+                                              : s.studentName
+                                                  .trim()[0]
+                                                  .toUpperCase(),
+                                          style: const TextStyle(
+                                            color: Color(0xff7c3aed),
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  )
                                 : Container(
-                              color: const Color(0xffede9fe),
-                              alignment: Alignment.center,
-                              child: Text(
-                                s.studentName.trim().isEmpty
-                                    ? 'S'
-                                    : s.studentName.trim()[0].toUpperCase(),
-                                style: const TextStyle(
-                                  color: Color(0xff7c3aed),
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                            ),
+                                    color: const Color(0xffede9fe),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      s.studentName.trim().isEmpty
+                                          ? 'S'
+                                          : s.studentName
+                                              .trim()[0]
+                                              .toUpperCase(),
+                                      style: const TextStyle(
+                                        color: Color(0xff7c3aed),
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
                           ),
                         ),
                         SizedBox(width: isSmall ? 8 : 12),
