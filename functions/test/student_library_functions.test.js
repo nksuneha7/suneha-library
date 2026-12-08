@@ -18,6 +18,7 @@ const {
 const {
   derivePublicLibraryId,
   createManageStudentAppDirectoryHandler,
+  createUpdateOwnerLibraryProfileHandler,
   createStudentLibraryDirectoryHandler,
 } = require("../student_directory_functions")._test;
 
@@ -1379,4 +1380,193 @@ test("optional library photos upload, validate securely, and appear in directory
   });
   assert.equal(clearedDetails.library.coverPhotoUrl, "");
   assert.deepEqual(clearedDetails.library.photoUrls, []);
+});
+
+test("Library ID defaults cleanly, can be customized uniquely from Edit Profile or Student App, and syncs everywhere without changing owner login username", async () => {
+  const store = wrapStoreWithQueries(new MemoryStore());
+  const nowMs = Date.UTC(2026, 11, 8, 12, 0, 0);
+  const authDouble = makeAuthDouble();
+
+  // Owner 1 & Owner 2 with auto-generated login usernames
+  seedActiveOwnerLibrary(store, "owner_1", nowMs);
+  store.seed("login_index/sun00001", {ownerUid: "owner_1", username: "SUN00001"});
+  store.seed("users/owner_2", {uid: "owner_2", status: "active", username: "SUN00002"});
+  store.seed("users/owner_2/profile/main", {username: "SUN00002", libraryName: "Beta Hall"});
+  store.seed("login_index/sun00002", {ownerUid: "owner_2", username: "SUN00002"});
+
+  // Existing linked student under Owner 1
+  store.seed("student_profiles/stu_auth_1", {
+    studentUid: "stu_auth_1",
+    linkedLibraryOwnerUid: "owner_1",
+    linkedLibraryCode: "SUN00001",
+    linkedLibraryName: "Suneha Study Hub",
+  });
+  store.seed("users/owner_1/libraries/default_library/student_app_links/stu_1", {
+    studentAuthUid: "stu_auth_1",
+  });
+  store.seed("users/owner_1/libraries/default_library/students/stu_2", {
+    studentCode: "STD-0002",
+    studentName: "Priya Verma",
+  });
+
+  const manageDir = createManageStudentAppDirectoryHandler({
+    firestore: store,
+    firebaseAuth: authDouble,
+    now: () => nowMs,
+  });
+  const studentDir = createStudentLibraryDirectoryHandler({
+    firestore: store,
+    now: () => nowMs,
+  });
+  const updateProfile = createUpdateOwnerLibraryProfileHandler({
+    firestore: store,
+    firebaseAuth: authDouble,
+  });
+  const createCode = createCreateStudentLinkCodeHandler({
+    firestore: store,
+    assertNotBlocked: async () => {},
+    now: () => nowMs,
+  });
+
+  // 1) Publish initially uses auto-generated username as Library ID
+  await manageDir({
+    auth: {uid: "owner_1", token: {}},
+    data: {
+      action: "saveListing",
+      isPublished: true,
+      name: "Suneha Study Hub",
+      city: "Fatehabad",
+    },
+  });
+  let setup = await manageDir({
+    auth: {uid: "owner_1", token: {}},
+    data: {action: "getSetup"},
+  });
+  assert.equal(setup.libraryCode, "SUN00001");
+
+  // 2) Cannot hijack another owner's auto-generated login_index username
+  await assert.rejects(
+      () => updateProfile({
+        auth: {uid: "owner_1", token: {}},
+        data: {
+          ownerName: "Neha Sharma",
+          libraryName: "Suneha Prime Hub",
+          libraryCode: "SUN00002",
+          town: "Hisar",
+          district: "Hisar",
+          state: "Haryana",
+          country: "India",
+        },
+      }),
+      {code: "already-exists"},
+  );
+
+  // 3) Invalid/reserved Library IDs rejected cleanly
+  await assert.rejects(
+      () => updateProfile({
+        auth: {uid: "owner_1", token: {}},
+        data: {
+          ownerName: "Neha Sharma",
+          libraryName: "Suneha Prime Hub",
+          libraryCode: "default_library",
+        },
+      }),
+      {code: "invalid-argument"},
+  );
+
+  // 4) Customize Library ID + profile details from Edit Library Profile
+  const profRes = await updateProfile({
+    auth: {uid: "owner_1", token: {}},
+    data: {
+      ownerName: "Neha Sharma",
+      libraryName: "Suneha Prime Hub",
+      libraryCode: "NKSUNEHA",
+      town: "Hisar",
+      district: "Hisar",
+      state: "Haryana",
+      country: "India",
+    },
+  });
+  assert.equal(profRes.libraryCode, "NKSUNEHA");
+  assert.equal(profRes.libraryName, "Suneha Prime Hub");
+
+  // Owner login username & login_index stay completely untouched
+  assert.equal(store.read("users/owner_1/profile/main").username, "SUN00001");
+  assert.equal(store.read("login_index/sun00001").ownerUid, "owner_1");
+  // Public directory, Student App config, index, and linked student profile updated
+  setup = await manageDir({
+    auth: {uid: "owner_1", token: {}},
+    data: {action: "getSetup"},
+  });
+  assert.equal(setup.libraryCode, "NKSUNEHA");
+  assert.equal(setup.name, "Suneha Prime Hub");
+  assert.equal(setup.city, "Hisar");
+  assert.equal(store.read("student_profiles/stu_auth_1").linkedLibraryCode, "NKSUNEHA");
+  assert.equal(store.read("student_profiles/stu_auth_1").linkedLibraryName, "Suneha Prime Hub");
+  assert.equal(store.read("library_code_index/sun00001"), undefined);
+  assert.equal(store.read("library_code_index/nksuneha").ownerUid, "owner_1");
+
+  // 5) Student search finds library by new Library ID and link code uses it
+  const searchByNewId = await studentDir({
+    auth: null,
+    data: {action: "searchLibraries", query: "NKSUNEHA"},
+  });
+  assert.equal(searchByNewId.libraries.length, 1);
+  assert.equal(searchByNewId.libraries[0].libraryCode, "NKSUNEHA");
+
+  const linkRes = await createCode({
+    auth: {uid: "owner_1", token: {}},
+    data: {studentId: "stu_2"},
+  });
+  assert.equal(store.read(`student_link_codes/${linkRes.code}`).libraryCode, "NKSUNEHA");
+
+  // 6) Updating Library ID from Set Student App also checks uniqueness and updates index
+  await assert.rejects(
+      () => manageDir({
+        auth: {uid: "owner_1", token: {}},
+        data: {
+          action: "saveListing",
+          isPublished: true,
+          name: "Suneha Prime Hub",
+          city: "Hisar",
+          libraryCode: "SUN00002",
+        },
+      }),
+      {code: "already-exists"},
+  );
+
+  await manageDir({
+    auth: {uid: "owner_1", token: {}},
+    data: {
+      action: "saveListing",
+      isPublished: true,
+      name: "Suneha Prime Hub",
+      city: "Hisar",
+      libraryCode: "PRIME-01",
+    },
+  });
+  assert.equal(store.read("library_code_index/nksuneha"), undefined);
+  assert.equal(store.read("library_code_index/prime-01").ownerUid, "owner_1");
+  assert.equal(store.read("users/owner_1/libraries/default_library").libraryCode, "PRIME-01");
+  assert.equal(store.read("student_profiles/stu_auth_1").linkedLibraryCode, "PRIME-01");
+
+  // 7) Legacy owner whose login_index doc only has uid (without ownerUid) can edit library name smoothly
+  store.seed("users/owner_legacy", {uid: "owner_legacy", status: "active", username: "nksuneha"});
+  store.seed("users/owner_legacy/profile/main", {username: "nksuneha", libraryName: "Suneha Library"});
+  store.seed("users/owner_legacy/libraries/default_library", {libraryName: "Suneha Library"});
+  store.seed("login_index/nksuneha", {uid: "owner_legacy", username: "nksuneha"});
+  const legacySave = await updateProfile({
+    auth: {uid: "owner_legacy", token: {}},
+    data: {
+      ownerName: "NK Suneha",
+      libraryName: "Suneha",
+      town: "Sanchla",
+      district: "Fatehabad",
+      state: "Haryana",
+      country: "India",
+    },
+  });
+  assert.equal(legacySave.libraryName, "Suneha");
+  assert.equal(legacySave.libraryCode, "nksuneha");
+  assert.equal(store.read("library_code_index/nksuneha").ownerUid, "owner_legacy");
 });

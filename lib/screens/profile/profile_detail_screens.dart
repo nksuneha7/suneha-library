@@ -8,6 +8,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../services/auth_service.dart';
 import '../../services/friendly_error_message.dart';
+import '../../services/student_app_directory_service.dart';
 import '../../services/student_photo_service.dart';
 import 'owner_profile_model.dart';
 import 'owner_profile_repository.dart';
@@ -73,6 +74,7 @@ class _EditOwnerProfileScreenState extends State<EditOwnerProfileScreen> {
   late final TextEditingController _owner;
   late final TextEditingController _library;
   late final TextEditingController _phone;
+  late final TextEditingController _libraryCode;
   late final TextEditingController _userId;
   late final TextEditingController _country;
   late final TextEditingController _state;
@@ -89,6 +91,11 @@ class _EditOwnerProfileScreenState extends State<EditOwnerProfileScreen> {
     _owner = TextEditingController(text: profile.ownerName);
     _library = TextEditingController(text: profile.libraryName);
     _phone = TextEditingController(text: profile.phone);
+    _libraryCode = TextEditingController(
+      text: profile.libraryCode.isNotEmpty
+          ? profile.libraryCode
+          : profile.publicUserId,
+    );
     _userId = TextEditingController(text: profile.publicUserId);
     _country = TextEditingController(text: profile.country);
     _state = TextEditingController(text: profile.state);
@@ -103,6 +110,7 @@ class _EditOwnerProfileScreenState extends State<EditOwnerProfileScreen> {
       _owner,
       _library,
       _phone,
+      _libraryCode,
       _userId,
       _country,
       _state,
@@ -116,17 +124,41 @@ class _EditOwnerProfileScreenState extends State<EditOwnerProfileScreen> {
 
   Future<void> _save() async {
     if (_saving) return;
+    final cleanOwner = _owner.text.trim();
+    final cleanLibrary = _library.text.trim();
+    final cleanCode = _libraryCode.text.trim();
+    if (cleanOwner.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter owner full name.')),
+      );
+      return;
+    }
+    if (cleanLibrary.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter library name.')),
+      );
+      return;
+    }
+    final codeError = StudentAppSetupConfig.validateLibraryCode(cleanCode);
+    if (codeError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(codeError)),
+      );
+      return;
+    }
+
     setState(() => _saving = true);
     try {
       await widget.repository.updateProfile(
-        ownerName: _owner.text,
-        libraryName: _library.text,
-        phone: _phone.text,
-        publicUserId: _userId.text,
-        country: _country.text,
-        state: _state.text,
-        district: _district.text,
-        town: _town.text,
+        ownerName: cleanOwner,
+        libraryName: cleanLibrary,
+        phone: _phone.text.trim(),
+        publicUserId: _userId.text.trim(),
+        libraryCode: cleanCode,
+        country: _country.text.trim(),
+        state: _state.text.trim(),
+        district: _district.text.trim(),
+        town: _town.text.trim(),
       );
       if (!mounted) return;
       Navigator.pop(context);
@@ -337,6 +369,14 @@ class _EditOwnerProfileScreenState extends State<EditOwnerProfileScreen> {
                 _field(_owner, 'Owner full name', Icons.person_rounded),
                 _field(_library, 'Library name', Icons.apartment_rounded),
                 _field(
+                  _libraryCode,
+                  'Library ID',
+                  Icons.tag_rounded,
+                  fieldKey: const Key('edit-library-code-field'),
+                  helperText:
+                      'Shown in Student App (3–24 letters, numbers, - or _).',
+                ),
+                _field(
                   _phone,
                   'Mobile number',
                   Icons.phone_rounded,
@@ -344,9 +384,11 @@ class _EditOwnerProfileScreenState extends State<EditOwnerProfileScreen> {
                 ),
                 _field(
                   _userId,
-                  'User ID',
+                  'Owner Login ID',
                   Icons.badge_rounded,
                   readOnly: true,
+                  helperText:
+                      'Used for owner account login and cannot be changed.',
                 ),
               ],
             ),
@@ -396,17 +438,22 @@ class _EditOwnerProfileScreenState extends State<EditOwnerProfileScreen> {
     TextEditingController controller,
     String label,
     IconData icon, {
+    Key? fieldKey,
     TextInputType? keyboard,
     bool readOnly = false,
+    String? helperText,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: TextField(
+        key: fieldKey,
         controller: controller,
         keyboardType: keyboard,
         readOnly: readOnly,
         decoration: InputDecoration(
           labelText: label,
+          helperText: helperText,
+          helperMaxLines: 2,
           prefixIcon: Icon(icon, color: const Color(0xff6d28d9)),
           filled: true,
           fillColor: const Color(0xfffaf8ff),

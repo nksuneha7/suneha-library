@@ -67,6 +67,7 @@ const {
 } = require("./student_library_functions");
 const {
   manageStudentAppDirectory,
+  updateOwnerLibraryProfile,
   studentLibraryDirectory,
 } = require("./student_directory_functions");
 
@@ -77,6 +78,7 @@ exports.unlinkStudentLibrary = unlinkStudentLibrary;
 exports.getStudentLibraryDashboard = getStudentLibraryDashboard;
 exports.scanLibraryAttendanceQr = scanLibraryAttendanceQr;
 exports.manageStudentAppDirectory = manageStudentAppDirectory;
+exports.updateOwnerLibraryProfile = updateOwnerLibraryProfile;
 exports.studentLibraryDirectory = studentLibraryDirectory;
 
 exports.loginOwnerWithPhonePassword =

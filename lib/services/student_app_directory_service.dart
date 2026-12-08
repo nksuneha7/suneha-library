@@ -180,6 +180,28 @@ class StudentAppSetupConfig {
   final int totalSeats;
   final int availableSeats;
 
+  static final RegExp _libraryCodePattern =
+      RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{1,22}[A-Za-z0-9]$');
+  static const Set<String> _reservedLibraryCodes = <String>{
+    'default_library',
+    'admin',
+    'super_admin',
+    'null',
+    'undefined',
+  };
+
+  /// Returns a validation error if a non-empty [rawCode] is invalid, or `null`
+  /// when valid (including empty, which preserves/falls back to default ID).
+  static String? validateLibraryCode(String rawCode) {
+    final clean = rawCode.trim();
+    if (clean.isEmpty) return null;
+    if (!_libraryCodePattern.hasMatch(clean) ||
+        _reservedLibraryCodes.contains(clean.toLowerCase())) {
+      return 'Library ID must be 3–24 characters using letters, numbers, - or _.';
+    }
+    return null;
+  }
+
   static const List<String> facilityCatalog = <String>[
     'Wi-Fi',
     'Air conditioning',
@@ -196,6 +218,7 @@ class StudentAppSetupConfig {
   ];
 
   StudentAppSetupConfig copyWith({
+    String? libraryCode,
     bool? isPublished,
     bool? shareShifts,
     bool? shareRooms,
@@ -223,7 +246,7 @@ class StudentAppSetupConfig {
         (resolvedPhotos.isNotEmpty ? resolvedPhotos.first : this.coverPhotoUrl);
     return StudentAppSetupConfig(
       publicLibraryId: publicLibraryId,
-      libraryCode: libraryCode,
+      libraryCode: libraryCode ?? this.libraryCode,
       isPublished: isPublished ?? this.isPublished,
       shareShifts: shareShifts ?? this.shareShifts,
       shareRooms: shareRooms ?? this.shareRooms,
@@ -262,6 +285,7 @@ class StudentAppSetupConfig {
 
   Map<String, dynamic> toSavePayload() => <String, dynamic>{
         'action': 'saveListing',
+        if (libraryCode.trim().isNotEmpty) 'libraryCode': libraryCode.trim(),
         'isPublished': isPublished,
         'shareShifts': shareShifts,
         'shareRooms': shareRooms,

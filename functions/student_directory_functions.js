@@ -158,6 +158,171 @@ function sanitizeShortText(value, maxLen = 120) {
 }
 
 const MAX_LIBRARY_PHOTOS = 4;
+const LIBRARY_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{1,22}[A-Za-z0-9]$/;
+const RESERVED_LIBRARY_CODES = new Set([
+  "default_library",
+  "admin",
+  "super_admin",
+  "null",
+  "undefined",
+]);
+
+function normalizeAndValidateLibraryCode(rawCode) {
+  const trimmed = cleanText(rawCode);
+  if (!trimmed) return null;
+  if (
+    !LIBRARY_CODE_PATTERN.test(trimmed) ||
+    RESERVED_LIBRARY_CODES.has(trimmed.toLowerCase())
+  ) {
+    throw new HttpsError(
+        "invalid-argument",
+        "Library ID must be 3 to 24 characters using letters, numbers, '-' or '_'.",
+    );
+  }
+  return {
+    libraryCode: trimmed,
+    libraryCodeLower: trimmed.toLowerCase(),
+  };
+}
+
+function resolveEffectiveLibraryCode({
+  cfgData = {},
+  libData = {},
+  profData = {},
+  userData = {},
+}) {
+  return (
+    firstCleanText(
+        cfgData.libraryCode,
+        libData.libraryCode,
+        profData.libraryCode,
+        userData.libraryCode,
+        profData.username,
+        libData.username,
+        userData.username,
+        userData.userId,
+    ) || DEFAULT_LIBRARY_ID
+  );
+}
+
+async function prepareLibraryCodeReservation({
+  transaction,
+  firestore,
+  ownerUid,
+  previousCode,
+  nextCode,
+  ownedCodes = [],
+}) {
+  const nextCodeLower = cleanText(nextCode).toLowerCase();
+  const prevCodeLower = cleanText(previousCode).toLowerCase();
+  const ownedCodeSet = new Set(
+      ownedCodes.map((c) => cleanText(c).toLowerCase()).filter(Boolean),
+  );
+  const nextIndexRef = firestore.doc(`library_code_index/${nextCodeLower}`);
+  const loginConflictRef = firestore.doc(`login_index/${nextCodeLower}`);
+  const shouldCheckPrev = Boolean(
+      prevCodeLower &&
+      prevCodeLower !== nextCodeLower &&
+      prevCodeLower !== DEFAULT_LIBRARY_ID,
+  );
+  const prevIndexRef = shouldCheckPrev ?
+    firestore.doc(`library_code_index/${prevCodeLower}`) :
+    null;
+
+  const [nextIndexSnap, loginConflictSnap, prevIndexSnap] = await Promise.all([
+    transaction.get(nextIndexRef),
+    transaction.get(loginConflictRef),
+    prevIndexRef ? transaction.get(prevIndexRef) : Promise.resolve(null),
+  ]);
+
+  const nextIndexData = nextIndexSnap.exists ? (nextIndexSnap.data() || {}) : {};
+  const nextIndexOwner = firstCleanText(nextIndexData.ownerUid, nextIndexData.uid);
+  if (nextIndexSnap.exists && nextIndexOwner !== ownerUid) {
+    throw new HttpsError(
+        "already-exists",
+        "This Library ID is already in use by another library.",
+    );
+  }
+
+  const loginData = loginConflictSnap.exists ? (loginConflictSnap.data() || {}) : {};
+  const loginOwnerUid = firstCleanText(
+      loginData.ownerUid,
+      loginData.uid,
+      loginData.userId,
+  );
+  const belongsToCurrentOwner =
+    loginOwnerUid === ownerUid || ownedCodeSet.has(nextCodeLower);
+  if (loginConflictSnap.exists && !belongsToCurrentOwner) {
+    throw new HttpsError(
+        "already-exists",
+        "This Library ID is reserved by another library account.",
+    );
+  }
+
+  return () => {
+    if (nextCodeLower && nextCodeLower !== DEFAULT_LIBRARY_ID) {
+      transaction.set(
+          nextIndexRef,
+          {
+            ownerUid,
+            libraryCode: nextCode,
+            libraryCodeLower: nextCodeLower,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          {merge: true},
+      );
+    }
+    const prevIndexOwner = prevIndexSnap && prevIndexSnap.exists ?
+      firstCleanText((prevIndexSnap.data() || {}).ownerUid, (prevIndexSnap.data() || {}).uid) :
+      "";
+    if (
+      prevIndexRef &&
+      prevIndexSnap &&
+      prevIndexSnap.exists &&
+      prevIndexOwner === ownerUid &&
+      typeof transaction.delete === "function"
+    ) {
+      transaction.delete(prevIndexRef);
+    }
+  };
+}
+
+async function syncLinkedStudentsLibraryIdentity({
+  firestore,
+  ownerUid,
+  libraryCode,
+  libraryName,
+}) {
+  try {
+    const linksSnap = await firestore
+        .collection(`users/${ownerUid}/libraries/${DEFAULT_LIBRARY_ID}/student_app_links`)
+        .get();
+    const docs = linksSnap.docs || [];
+    if (!docs.length) return;
+    const seen = new Set();
+    const writes = [];
+    for (const docSnap of docs) {
+      const d = docSnap.data() || {};
+      const studentUid = cleanText(d.studentAuthUid);
+      if (!studentUid || seen.has(studentUid)) continue;
+      seen.add(studentUid);
+      writes.push(studentUid);
+    }
+    for (const studentUid of writes.slice(0, 200)) {
+      const profileRef = firestore.doc(`student_profiles/${studentUid}`);
+      await profileRef.set(
+          {
+            ...(libraryCode ? {linkedLibraryCode: libraryCode} : {}),
+            ...(libraryName ? {linkedLibraryName: libraryName} : {}),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          {merge: true},
+      );
+    }
+  } catch (_) {
+    // Non-fatal propagation to linked student display metadata.
+  }
+}
 
 function isTrustedPhotoUrl(rawUrl) {
   const value = cleanText(rawUrl);
@@ -498,7 +663,7 @@ function resolveOwnerPrefill({cfgData, libData, profData, userData}) {
     pincode: pincodePart,
     address: flatAddress || combinedFallbackAddress,
     contactPhone: firstCleanText(cfgData.contactPhone, profData.phone, profData.mobile, libData.phone, libData.mobile, userData.phone, userData.mobile),
-    libraryCode: firstCleanText(profData.username, libData.username, userData.username, userData.userId) || DEFAULT_LIBRARY_ID,
+    libraryCode: resolveEffectiveLibraryCode({cfgData, libData, profData, userData}),
   };
 }
 
@@ -1276,10 +1441,14 @@ function createManageStudentAppDirectoryHandler({
         );
       }
 
-      const [profileSnap, libSnap, statsSnap, shiftsSnap, roomsSnap, seatsSnap, assignmentsSnap] =
+      const requestedCode = normalizeAndValidateLibraryCode(data.libraryCode);
+
+      const [userSnap, profileSnap, libSnap, configSnap, statsSnap, shiftsSnap, roomsSnap, seatsSnap, assignmentsSnap] =
         await Promise.all([
+          firestore.doc(`users/${ownerUid}`).get(),
           firestore.doc(`users/${ownerUid}/profile/main`).get(),
           firestore.doc(libPath).get(),
+          firestore.doc(`${libPath}/student_app_config/listing`).get(),
           firestore.doc(`${libPath}/dashboard_stats/current`).get(),
           firestore
               .collection(`${libPath}/shifts`)
@@ -1293,8 +1462,10 @@ function createManageStudentAppDirectoryHandler({
               .get(),
         ]);
 
+      const userData = userSnap.data() || {};
       const profData = profileSnap.data() || {};
       const libData = libSnap.data() || {};
+      const existingCfgData = configSnap.data() || {};
       const statsData = statsSnap.data() || {};
       const {summaries, options, minFee} = buildShiftSummaries(shiftsSnap.docs || []);
       const {roomOptions} = buildRoomAndSeatInventory({
@@ -1303,10 +1474,16 @@ function createManageStudentAppDirectoryHandler({
         assignmentDocs: assignmentsSnap.docs || [],
         shiftOptions: options,
       });
-      const libraryCode =
-        cleanText(profData.username) ||
-        cleanText(libData.username) ||
-        DEFAULT_LIBRARY_ID;
+      const currentCode = resolveEffectiveLibraryCode({
+        cfgData: existingCfgData,
+        libData,
+        profData,
+        userData,
+      });
+      const libraryCode = requestedCode ?
+        requestedCode.libraryCode :
+        currentCode;
+      const libraryCodeLower = libraryCode.toLowerCase();
 
       const totalSeats = showLiveSeatAvailability ?
         Math.max(0, readInt(statsData.totalSeats, 0)) :
@@ -1321,6 +1498,9 @@ function createManageStudentAppDirectoryHandler({
             minFee :
             parsedManualFee;
 
+      const userRef = firestore.doc(`users/${ownerUid}`);
+      const profileRef = firestore.doc(`users/${ownerUid}/profile/main`);
+      const libDocRef = firestore.doc(libPath);
       const configRef = firestore.doc(`${libPath}/student_app_config/listing`);
       const publicRef = firestore.doc(`public_libraries/${publicId}`);
       const ownerMapRef = firestore.doc(`public_library_owners/${publicId}`);
@@ -1328,6 +1508,7 @@ function createManageStudentAppDirectoryHandler({
       const sharedFields = {
         publicId,
         libraryCode,
+        libraryCodeLower,
         isPublished,
         shareShifts,
         shareRooms,
@@ -1359,6 +1540,24 @@ function createManageStudentAppDirectoryHandler({
       };
 
       await firestore.runTransaction(async (transaction) => {
+        const applyCodeIndexWrites = await prepareLibraryCodeReservation({
+          transaction,
+          firestore,
+          ownerUid,
+          previousCode: currentCode,
+          nextCode: libraryCode,
+          ownedCodes: [
+            currentCode,
+            userData.username,
+            userData.userId,
+            profData.username,
+            profData.userId,
+            libData.username,
+            libData.userId,
+            existingCfgData.libraryCode,
+          ],
+        });
+        applyCodeIndexWrites();
         transaction.set(configRef, sharedFields, {merge: true});
         transaction.set(publicRef, sharedFields, {merge: true});
         transaction.set(
@@ -1372,11 +1571,31 @@ function createManageStudentAppDirectoryHandler({
             },
             {merge: true},
         );
+        if (requestedCode) {
+          const identityPatch = {
+            libraryCode,
+            libraryCodeLower,
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+          transaction.set(libDocRef, identityPatch, {merge: true});
+          transaction.set(profileRef, identityPatch, {merge: true});
+          transaction.set(userRef, identityPatch, {merge: true});
+        }
       });
+
+      if (libraryCode !== currentCode || libraryName !== cleanText(existingCfgData.name)) {
+        await syncLinkedStudentsLibraryIdentity({
+          firestore,
+          ownerUid,
+          libraryCode,
+          libraryName,
+        });
+      }
 
       return {
         saved: true,
         publicLibraryId: publicId,
+        libraryCode,
         isPublished,
         shareShifts,
         shareRooms,
@@ -1471,6 +1690,8 @@ function createManageStudentAppDirectoryHandler({
           cleanText(reqData.libraryName) ||
           "Suneha Library";
         const libraryCode =
+          cleanText(libData.libraryCode) ||
+          cleanText(ownerProfData.libraryCode) ||
           cleanText(ownerProfData.username) ||
           cleanText(libData.username) ||
           cleanText(reqData.libraryCode) ||
@@ -2737,8 +2958,204 @@ function createStudentLibraryDirectoryHandler({
   };
 }
 
+function createUpdateOwnerLibraryProfileHandler({
+  firestore,
+  firebaseAuth,
+}) {
+  return async (request) => {
+    const ownerUid = await assertVerifiedOwner({
+      firestore,
+      firebaseAuth,
+      request,
+    });
+
+    const data = (request && request.data) || {};
+    const ownerName = sanitizeShortText(data.ownerName, 100);
+    const libraryName = sanitizeShortText(data.libraryName, 120);
+    const country = sanitizeShortText(data.country, 80);
+    const state = sanitizeShortText(data.state, 80);
+    const district = sanitizeShortText(data.district, 80);
+    const town = sanitizeShortText(data.town, 80);
+    const requestedCode = normalizeAndValidateLibraryCode(data.libraryCode);
+
+    if (ownerName.length < 2) {
+      throw new HttpsError("invalid-argument", "Enter owner full name.");
+    }
+    if (libraryName.length < 2) {
+      throw new HttpsError("invalid-argument", "Enter library name.");
+    }
+
+    const libPath = `users/${ownerUid}/libraries/${DEFAULT_LIBRARY_ID}`;
+    const publicId = derivePublicLibraryId(ownerUid);
+    const userRef = firestore.doc(`users/${ownerUid}`);
+    const profileRef = firestore.doc(`users/${ownerUid}/profile/main`);
+    const libRef = firestore.doc(libPath);
+    const statsRef = firestore.doc(`${libPath}/dashboard_stats/current`);
+    const configRef = firestore.doc(`${libPath}/student_app_config/listing`);
+    const publicRef = firestore.doc(`public_libraries/${publicId}`);
+    const ownerMapRef = firestore.doc(`public_library_owners/${publicId}`);
+
+    const saved = await firestore.runTransaction(async (transaction) => {
+      const [
+        userSnap,
+        profileSnap,
+        libSnap,
+        statsSnap,
+        configSnap,
+        publicSnap,
+        ownerMapSnap,
+      ] = await Promise.all([
+        transaction.get(userRef),
+        transaction.get(profileRef),
+        transaction.get(libRef),
+        transaction.get(statsRef),
+        transaction.get(configRef),
+        transaction.get(publicRef),
+        transaction.get(ownerMapRef),
+      ]);
+
+      const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+      const profData = profileSnap.exists ? (profileSnap.data() || {}) : {};
+      const libData = libSnap.exists ? (libSnap.data() || {}) : {};
+      const cfgData = configSnap.exists ? (configSnap.data() || {}) : {};
+
+      const previousCode = resolveEffectiveLibraryCode({
+        cfgData,
+        libData,
+        profData,
+        userData,
+      });
+      const resolvedLibraryCode = requestedCode ?
+        requestedCode.libraryCode :
+        previousCode;
+      const resolvedCodeLower = resolvedLibraryCode.toLowerCase();
+
+      const applyCodeIndexWrites = await prepareLibraryCodeReservation({
+        transaction,
+        firestore,
+        ownerUid,
+        previousCode,
+        nextCode: resolvedLibraryCode,
+        ownedCodes: [
+          previousCode,
+          userData.username,
+          userData.userId,
+          profData.username,
+          profData.userId,
+          libData.username,
+          libData.userId,
+          cfgData.libraryCode,
+        ],
+      });
+
+      const resolvedPhone = firstCleanText(
+          profData.phone,
+          userData.phone,
+          libData.phone,
+      );
+      const cityValue = town || district;
+      const addressMap = {
+        country,
+        state,
+        district,
+        town,
+        village: town,
+      };
+      const commonPatch = {
+        ownerName,
+        libraryOwnerName: ownerName,
+        libraryName,
+        libraryCode: resolvedLibraryCode,
+        libraryCodeLower: resolvedCodeLower,
+        country,
+        state,
+        district,
+        town,
+        village: town,
+        address: addressMap,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      applyCodeIndexWrites();
+      transaction.set(userRef, commonPatch, {merge: true});
+      transaction.set(profileRef, commonPatch, {merge: true});
+      transaction.set(libRef, commonPatch, {merge: true});
+      if (statsSnap.exists) {
+        transaction.set(
+            statsRef,
+            {
+              libraryName,
+              ownerName,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            {merge: true},
+        );
+      }
+
+      const directoryPatch = {
+        libraryCode: resolvedLibraryCode,
+        libraryCodeLower: resolvedCodeLower,
+        name: libraryName,
+        ...(cityValue ? {city: cityValue} : {}),
+        ...(state ? {state} : {}),
+        ...(resolvedPhone ? {contactPhone: resolvedPhone} : {}),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      if (configSnap.exists) {
+        transaction.set(configRef, directoryPatch, {merge: true});
+      }
+      if (publicSnap.exists) {
+        transaction.set(publicRef, directoryPatch, {merge: true});
+      }
+      if (ownerMapSnap.exists) {
+        transaction.set(
+            ownerMapRef,
+            {
+              libraryCode: resolvedLibraryCode,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            {merge: true},
+        );
+      }
+
+      return {
+        saved: true,
+        libraryCode: resolvedLibraryCode,
+        libraryName,
+        ownerName,
+        changedIdentity:
+          resolvedLibraryCode !== previousCode ||
+          libraryName !== cleanText(libData.libraryName),
+      };
+    });
+
+    if (saved.changedIdentity) {
+      await syncLinkedStudentsLibraryIdentity({
+        firestore,
+        ownerUid,
+        libraryCode: saved.libraryCode,
+        libraryName: saved.libraryName,
+      });
+    }
+
+    return {
+      saved: true,
+      libraryCode: saved.libraryCode,
+      libraryName: saved.libraryName,
+      ownerName: saved.ownerName,
+    };
+  };
+}
+
 exports.manageStudentAppDirectory = onCall(
     createManageStudentAppDirectoryHandler({
+      firestore: getFirestore(),
+      firebaseAuth: require("firebase-admin/auth").getAuth(),
+    }),
+);
+
+exports.updateOwnerLibraryProfile = onCall(
+    createUpdateOwnerLibraryProfileHandler({
       firestore: getFirestore(),
       firebaseAuth: require("firebase-admin/auth").getAuth(),
     }),
@@ -2755,8 +3172,11 @@ exports._test = {
   sanitizeFacilities,
   sanitizeCoordinates,
   sanitizeLibraryPhotoUrls,
+  normalizeAndValidateLibraryCode,
+  resolveEffectiveLibraryCode,
   buildShiftSummaries,
   buildRoomAndSeatInventory,
   createManageStudentAppDirectoryHandler,
+  createUpdateOwnerLibraryProfileHandler,
   createStudentLibraryDirectoryHandler,
 };

@@ -103,6 +103,9 @@ String _firebaseMessage(FirebaseException error, String fallback) {
       if (_indicatesPhoneAlreadyLinked(error)) {
         return 'This phone number is already linked to another account.';
       }
+      if (_indicatesLibraryIdConflict(error)) {
+        return error.message!.trim();
+      }
       return 'This record already exists.';
     case 'resource-exhausted':
       return 'Too many requests right now. Please try again later.';
@@ -118,6 +121,12 @@ bool _indicatesPhoneAlreadyLinked(FirebaseException error) {
   return evidence.contains('phone') &&
       evidence.contains('already linked') &&
       evidence.contains('another account');
+}
+
+bool _indicatesLibraryIdConflict(FirebaseException error) {
+  final message = error.message?.trim() ?? '';
+  if (message.isEmpty) return false;
+  return _firebaseErrorEvidence(error).contains('library id');
 }
 
 bool _indicatesBlockedOwner(FirebaseException error) {

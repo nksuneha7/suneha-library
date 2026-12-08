@@ -66,6 +66,17 @@ void main() {
     expect(message, 'This record already exists.');
   });
 
+  test('library ID already-exists preserves actionable server message', () {
+    final message = friendlyErrorMessage(
+      TestFunctionsException(
+        code: 'already-exists',
+        message: 'This Library ID is already in use by another library.',
+      ),
+    );
+
+    expect(message, 'This Library ID is already in use by another library.');
+  });
+
   test('unrelated permission-denied error keeps the generic mapping', () {
     final message = friendlyErrorMessage(
       FirebaseException(

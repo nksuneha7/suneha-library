@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my123/screens/profile/owner_profile_model.dart';
 import 'package:my123/screens/profile/owner_profile_repository.dart';
+import 'package:my123/screens/profile/profile_detail_screens.dart';
 import 'package:my123/screens/profile_screen.dart';
 import 'package:my123/screens/subscription_access_gate.dart';
 import 'package:my123/services/subscription_access_service.dart';
@@ -285,6 +286,58 @@ void main() {
 
     expect(logoutCalls, 1);
   });
+
+  testWidgets(
+      'EditOwnerProfileScreen validates and saves custom Library ID and details cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final actions = _FakeActions();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditOwnerProfileScreen(
+          profile: _profile(),
+          repository: actions,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final codeField = find.byKey(const Key('edit-library-code-field'));
+    expect(codeField, findsOneWidget);
+
+    final scrollable = find.byType(Scrollable).first;
+    await tester.enterText(codeField, 'x');
+    final saveBtn = find.byKey(const Key('save-owner-profile'));
+    await tester.scrollUntilVisible(saveBtn, 200, scrollable: scrollable);
+    await tester.pumpAndSettle();
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+    expect(actions.lastProfileUpdate, isNull);
+    expect(
+      find.text(
+        'Library ID must be 3–24 characters using letters, numbers, - or _.',
+      ),
+      findsOneWidget,
+    );
+
+    ScaffoldMessenger.of(tester.element(saveBtn)).hideCurrentSnackBar();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(codeField, -200, scrollable: scrollable);
+    await tester.pumpAndSettle();
+    await tester.enterText(codeField, 'ASHA-HUB-01');
+    await tester.scrollUntilVisible(saveBtn, 200, scrollable: scrollable);
+    await tester.pumpAndSettle();
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    expect(actions.lastProfileUpdate?['libraryCode'], 'ASHA-HUB-01');
+    expect(actions.lastProfileUpdate?['publicUserId'], 'ASHA01');
+    expect(actions.lastProfileUpdate?['libraryName'], 'Asha Reading Room');
+  });
 }
 
 Future<void> _pumpProfile(
@@ -413,6 +466,7 @@ OwnerProfileModel _missingProfile() {
 class _FakeActions implements OwnerProfileActions {
   final List<bool> walletAutoPayUpdates = [];
   final List<bool> showFeeReceiptUpdates = [];
+  Map<String, String?>? lastProfileUpdate;
 
   @override
   Future<void> removeLibraryLogo() async {}
@@ -442,9 +496,22 @@ class _FakeActions implements OwnerProfileActions {
     required String libraryName,
     required String phone,
     required String publicUserId,
+    String? libraryCode,
     required String country,
     required String state,
     required String district,
     required String town,
-  }) async {}
+  }) async {
+    lastProfileUpdate = {
+      'ownerName': ownerName,
+      'libraryName': libraryName,
+      'phone': phone,
+      'publicUserId': publicUserId,
+      'libraryCode': libraryCode,
+      'country': country,
+      'state': state,
+      'district': district,
+      'town': town,
+    };
+  }
 }

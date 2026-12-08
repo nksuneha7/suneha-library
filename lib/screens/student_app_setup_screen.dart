@@ -80,6 +80,7 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
 
   StudentAppSetupConfig _config = const StudentAppSetupConfig();
 
+  final TextEditingController _libraryCodeController = TextEditingController();
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _descController = TextEditingController();
   final TextEditingController _addressController = TextEditingController();
@@ -111,6 +112,7 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
   @override
   void dispose() {
     for (final ctrl in [
+      _libraryCodeController,
       _nameController,
       _descController,
       _addressController,
@@ -145,6 +147,7 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
         _shareRooms != _config.shareRooms ||
         _acceptingRequests != _config.acceptingJoinRequests ||
         _showSeatAvailability != _config.showLiveSeatAvailability ||
+        _libraryCodeController.text.trim() != _config.libraryCode.trim() ||
         _nameController.text.trim() != _config.name.trim() ||
         _descController.text.trim() != _config.description.trim() ||
         _addressController.text.trim() != _config.address.trim() ||
@@ -171,6 +174,7 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
     _lng = cfg.lng;
     _selectedFacilities = Set<String>.from(cfg.facilities);
     _photoUrls = List<String>.from(cfg.photoUrls);
+    _libraryCodeController.text = cfg.libraryCode;
     _nameController.text = cfg.name;
     _descController.text = cfg.description;
     _addressController.text = cfg.address;
@@ -266,6 +270,12 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
     if (_isSaving) return false;
 
     final targetPublished = forcePublished ?? _isPublished;
+    final cleanCode = _libraryCodeController.text.trim();
+    final codeError = StudentAppSetupConfig.validateLibraryCode(cleanCode);
+    if (codeError != null) {
+      _showMsg(codeError);
+      return false;
+    }
     final name = _nameController.text.trim();
     final city = _cityController.text.trim();
     if (targetPublished && name.length < 2) {
@@ -285,6 +295,7 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
     }
 
     final nextCfg = _config.copyWith(
+      libraryCode: cleanCode.isEmpty ? null : cleanCode,
       isPublished: targetPublished,
       shareShifts: _shareShifts,
       shareRooms: _shareRooms,
@@ -588,6 +599,19 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
                       ],
                     ),
                     const SizedBox(height: 14),
+                    _field(
+                      palette,
+                      fieldKey: const ValueKey('edit-public-library-id-field'),
+                      controller: _libraryCodeController,
+                      label: 'Library ID',
+                      hint: 'e.g. SUN00001 or SUNEHA01',
+                      helperText:
+                          'Auto-created for your library. You can customize it (3–24 letters, numbers, - or _).',
+                      icon: Icons.tag_rounded,
+                      enabled: !isReadOnly,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 12),
                     _field(
                       palette,
                       controller: _nameController,
@@ -1573,35 +1597,34 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
                       ),
                     ),
                     const SizedBox(height: 3),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 4,
+                      runSpacing: 2,
                       children: [
-                        Flexible(
-                          child: Text(
-                            _config.libraryCode.isEmpty
-                                ? 'ID: Pending'
-                                : 'ID: ${_config.libraryCode}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: palette.textSecondary,
-                            ),
+                        Text(
+                          _libraryCodeController.text.trim().isEmpty
+                              ? 'ID: Pending'
+                              : 'ID: ${_libraryCodeController.text.trim()}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: palette.textSecondary,
                           ),
                         ),
-                        if (_config.libraryCode.isNotEmpty) ...[
-                          const SizedBox(width: 4),
+                        if (_libraryCodeController.text.trim().isNotEmpty)
                           InkWell(
                             key: const ValueKey('copy-library-id-button'),
                             borderRadius: BorderRadius.circular(6),
                             onTap: () async {
+                              final code = _libraryCodeController.text.trim();
                               await Clipboard.setData(
-                                ClipboardData(text: _config.libraryCode),
+                                ClipboardData(text: code),
                               );
                               if (!mounted) return;
-                              _showMsg(
-                                  'Library ID copied: ${_config.libraryCode}');
+                              _showMsg('Library ID copied: $code');
                             },
                             child: Padding(
                               padding: const EdgeInsets.all(3),
@@ -1612,7 +1635,23 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
                               ),
                             ),
                           ),
-                        ],
+                        if (!isReadOnly)
+                          InkWell(
+                            key: const ValueKey('quick-edit-library-id-button'),
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () => _openEditProfileSheet(
+                              palette,
+                              isReadOnly: isReadOnly,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(3),
+                              child: Icon(
+                                Icons.edit_outlined,
+                                size: 14.5,
+                                color: palette.accentIcon,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ],
@@ -2363,16 +2402,19 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
 
   Widget _field(
     DirectoryUiPalette palette, {
+    Key? fieldKey,
     required TextEditingController controller,
     required String label,
     IconData? icon,
     String? hint,
+    String? helperText,
     TextInputType? keyboardType,
     int maxLines = 1,
     bool enabled = true,
     ValueChanged<String>? onChanged,
   }) {
     return TextField(
+      key: fieldKey,
       controller: controller,
       keyboardType: keyboardType,
       maxLines: maxLines,
@@ -2386,6 +2428,8 @@ class _StudentAppSetupScreenState extends State<StudentAppSetupScreen> {
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
+        helperText: helperText,
+        helperMaxLines: 2,
         prefixIcon:
             icon == null ? null : Icon(icon, size: 19, color: palette.primary),
         filled: true,

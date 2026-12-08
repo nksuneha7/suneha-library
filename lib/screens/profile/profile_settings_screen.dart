@@ -16,6 +16,7 @@ import 'profile_detail_screens.dart';
 import 'subscription_plan_details_screen.dart';
 import 'account_deletion_screen.dart';
 import 'app_control_screen.dart';
+
 class ProfileSettingsScreen extends StatelessWidget {
   const ProfileSettingsScreen({
     super.key,
@@ -97,6 +98,11 @@ class ProfileSettingsScreen extends StatelessWidget {
                     icon: Icons.local_library_rounded,
                   ),
                   ProfileInformationItem(
+                    label: 'Library ID',
+                    value: profile.displayLibraryCode,
+                    icon: Icons.tag_rounded,
+                  ),
+                  ProfileInformationItem(
                     label: 'Owner',
                     value: profile.displayOwnerName,
                     icon: Icons.person_rounded,
@@ -156,6 +162,12 @@ class ProfileSettingsScreen extends StatelessWidget {
             Icons.email_rounded,
             'Email Address',
             profile.displayEmail,
+          ),
+          _valueRow(
+            'library-id',
+            Icons.tag_rounded,
+            'Library ID',
+            profile.displayLibraryCode,
           ),
           _valueRow(
             'user-id',

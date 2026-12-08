@@ -199,6 +199,36 @@ void main() {
     expect(model.maxTotalSeats, 50);
     expect(model.entitlementSource, 'referenced_plan');
   });
+
+  test(
+      'displayLibraryCode prioritizes libraryCode over auto-generated userId/username',
+      () {
+    final withDefaultOnly = OwnerProfileModel.fromSources(
+      uid: 'owner-1',
+      authEmail: 'o@example.com',
+      authEmailVerified: true,
+      user: const {'username': 'SUN00005'},
+      profile: const {},
+      library: const {},
+      stats: const {},
+      subscription: const {},
+    );
+    expect(withDefaultOnly.publicUserId, 'SUN00005');
+    expect(withDefaultOnly.displayLibraryCode, 'SUN00005');
+
+    final withCustomLibraryCode = OwnerProfileModel.fromSources(
+      uid: 'owner-1',
+      authEmail: 'o@example.com',
+      authEmailVerified: true,
+      user: const {'username': 'SUN00005', 'userId': 'SUN00005'},
+      profile: const {},
+      library: const {'libraryCode': 'APEX-LIB'},
+      stats: const {},
+      subscription: const {},
+    );
+    expect(withCustomLibraryCode.publicUserId, 'SUN00005');
+    expect(withCustomLibraryCode.displayLibraryCode, 'APEX-LIB');
+  });
 }
 
 OwnerProfileModel _growthProfile(Map<String, dynamic> snapshot) =>

@@ -344,4 +344,51 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'Library ID can be edited directly from Set Student App and saved cleanly',
+    (tester) async {
+      StudentAppSetupConfig? savedCfg;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudentAppSetupScreen(
+            isReadOnlyOverride: false,
+            loadSetupFn: () async => const StudentAppSetupConfig(
+              publicLibraryId: 'lib_id_edit',
+              libraryCode: 'SUN00001',
+              isPublished: true,
+              subscriptionActive: true,
+              planIncludesStudentApp: true,
+              name: 'Suneha Prime',
+              city: 'Hisar',
+            ),
+            saveListingFn: (cfg) async {
+              savedCfg = cfg;
+              return cfg;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ID: SUN00001'), findsOneWidget);
+      await tester
+          .tap(find.byKey(const ValueKey('quick-edit-library-id-button')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('edit-public-library-id-field')),
+        'HISAR-STUDY-1',
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('save-profile-sheet-button')),
+      );
+      await tester.tap(find.byKey(const ValueKey('save-profile-sheet-button')));
+      await tester.pumpAndSettle();
+
+      expect(savedCfg?.libraryCode, 'HISAR-STUDY-1');
+      expect(find.text('ID: HISAR-STUDY-1'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

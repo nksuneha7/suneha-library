@@ -15,6 +15,7 @@ abstract class OwnerProfileActions {
     required String libraryName,
     required String phone,
     required String publicUserId,
+    String? libraryCode,
     required String country,
     required String state,
     required String district,
@@ -217,36 +218,32 @@ class OwnerProfileRepository implements OwnerProfileActions {
     required String libraryName,
     required String phone,
     required String publicUserId,
+    String? libraryCode,
     required String country,
     required String state,
     required String district,
     required String town,
   }) async {
-    final uid = _requiredUid;
+    _requiredUid;
+    final cleanOwner = ownerName.trim();
+    final cleanLibrary = libraryName.trim();
+    final cleanPhone = phone.trim();
+    final cleanLibraryCode = libraryCode?.trim() ?? '';
+
     await _functions.httpsCallable('updateOwnerLoginPhone').call(
-      <String, dynamic>{'phone': phone.trim()},
+      <String, dynamic>{'phone': cleanPhone},
     );
-    final owner = _firestore.collection('users').doc(uid);
-    final profile = owner.collection('profile').doc('main');
-    final library = owner.collection('libraries').doc('default_library');
-    final data = <String, dynamic>{
-      'ownerName': ownerName.trim(),
-      'libraryOwnerName': ownerName.trim(),
-      'libraryName': libraryName.trim(),
-      'userId': publicUserId.trim(),
-      'address': {
+    await _functions.httpsCallable('updateOwnerLibraryProfile').call(
+      <String, dynamic>{
+        'ownerName': cleanOwner,
+        'libraryName': cleanLibrary,
+        if (cleanLibraryCode.isNotEmpty) 'libraryCode': cleanLibraryCode,
         'country': country.trim(),
         'state': state.trim(),
         'district': district.trim(),
         'town': town.trim(),
       },
-      'updatedAt': FieldValue.serverTimestamp(),
-    };
-    final batch = _firestore.batch()
-      ..set(owner, data, SetOptions(merge: true))
-      ..set(profile, data, SetOptions(merge: true))
-      ..set(library, data, SetOptions(merge: true));
-    await SafeFirestoreWriteService.instance.commitGuardedBatch(batch);
+    );
   }
 
   @override

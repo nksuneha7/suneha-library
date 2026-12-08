@@ -13,6 +13,7 @@ class OwnerProfileModel {
   final String phone;
   final String email;
   final String publicUserId;
+  final String libraryCode;
   final String address;
   final String country;
   final String state;
@@ -60,6 +61,7 @@ class OwnerProfileModel {
     required this.phone,
     required this.email,
     required this.publicUserId,
+    this.libraryCode = '',
     required this.address,
     required this.country,
     required this.state,
@@ -130,7 +132,15 @@ class OwnerProfileModel {
       libraryName: _firstText([merged['libraryName']]),
       phone: _firstText([merged['phone'], merged['mobile']]),
       email: _firstText([merged['email'], authEmail]),
-      publicUserId: _firstText([merged['userId']]),
+      publicUserId: _firstText([merged['userId'], merged['username']]),
+      libraryCode: _firstText([
+        library['libraryCode'],
+        profile['libraryCode'],
+        user['libraryCode'],
+        merged['libraryCode'],
+        merged['username'],
+        merged['userId'],
+      ]),
       address: address,
       country: _firstText([addressMap['country'], merged['country']]),
       state: _firstText([addressMap['state'], merged['state']]),
@@ -217,6 +227,8 @@ class OwnerProfileModel {
   String get displayPhone => phone.isEmpty ? 'Not added yet' : phone;
   String get displayEmail => email.isEmpty ? 'Not added yet' : email;
   String get displayUserId => publicUserId.isEmpty ? uid : publicUserId;
+  String get displayLibraryCode =>
+      libraryCode.isNotEmpty ? libraryCode : displayUserId;
   String get displayAddress => address.isEmpty ? 'Not added yet' : address;
   String get displayPlanName =>
       planName.isEmpty ? 'No plan assigned' : planName;

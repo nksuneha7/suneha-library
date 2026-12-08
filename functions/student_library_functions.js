@@ -448,6 +448,8 @@ function createCreateStudentLinkCodeHandler({
         cleanText(ownerProfData.libraryName) ||
         "Suneha Library";
       const libraryCode =
+        cleanText(libData.libraryCode) ||
+        cleanText(ownerProfData.libraryCode) ||
         cleanText(ownerProfData.username) ||
         cleanText(libData.username) ||
         DEFAULT_LIBRARY_ID;

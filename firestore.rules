@@ -1106,6 +1106,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /library_code_index/{codeLower} {
+      allow read, write: if false;
+    }
+
     match /library_join_requests/{requestId} {
       allow read: if request.auth != null
         && (
