@@ -39,6 +39,7 @@ import 'subscription_access_gate.dart';
 import 'support/help_support_screen.dart';
 import '../widgets/global_search_button.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key, this.onStartupStateChanged});
@@ -52,6 +53,8 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController searchController = TextEditingController();
+  late final Future<PackageInfo> _packageInfoFuture =
+      PackageInfo.fromPlatform();
 
   bool isLoading = true;
   bool _startupSucceeded = false;
@@ -243,30 +246,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _studentsSub = FirestoreService.instance
         .dashboardStudentsPreviewStream(limit: 25)
         .listen(
-          (students) {
-            if (!_isCurrentSession(session)) return;
-            _hasInitialStudentsSnapshot = true;
-            allStudents = List<StudentModel>.from(students);
-            _calculateStudentStats();
-            _applySearch();
-            _loadInitialFinanceSummary();
-            _cancelShiftListenerIfSetupComplete();
+      (students) {
+        if (!_isCurrentSession(session)) return;
+        _hasInitialStudentsSnapshot = true;
+        allStudents = List<StudentModel>.from(students);
+        _calculateStudentStats();
+        _applySearch();
+        _loadInitialFinanceSummary();
+        _cancelShiftListenerIfSetupComplete();
 
-            if (_isCurrentSession(session)) {
-              setState(() => isLoading = false);
-              ownerSessionDebugLog(
-                operation: 'dashboard.loading',
-                state: 'end',
-                uid: session.uid,
-                generation: session.generation,
-                mounted: mounted,
-              );
-            }
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            _handleRealtimeError(session, error, stackTrace);
-          },
-        );
+        if (_isCurrentSession(session)) {
+          setState(() => isLoading = false);
+          ownerSessionDebugLog(
+            operation: 'dashboard.loading',
+            state: 'end',
+            uid: session.uid,
+            generation: session.generation,
+            mounted: mounted,
+          );
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        _handleRealtimeError(session, error, stackTrace);
+      },
+    );
 
     _shiftsSub = FirestoreService.instance.hasActiveShiftStream().listen(
       (hasShift) {
@@ -410,8 +413,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         setState(() {
           _hasInitialStatsSnapshot = true;
           libraryName = data['libraryName']?.toString() ?? 'Suneha Library';
-          ownerName =
-              data['ownerName']?.toString() ??
+          ownerName = data['ownerName']?.toString() ??
               data['libraryOwnerName']?.toString() ??
               'Admin';
           totalSeats = _toInt(data['totalSeats']);
@@ -682,9 +684,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     financeExpenses = totalExpenses;
     financeProfit = earning;
     financeExpected = totalPaid + totalPending;
-    financeRecoveryRate = financeExpected <= 0
-        ? 0
-        : (financeCollection / financeExpected) * 100;
+    financeRecoveryRate =
+        financeExpected <= 0 ? 0 : (financeCollection / financeExpected) * 100;
   }
 
   DateTime? _financeStartDate([String? selectedFilter]) {
@@ -1036,16 +1037,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     onTap: () => Navigator.pop(context),
                   ),
                   _drawerItem(
-                    icon: Icons.groups_rounded,
-                    title: 'Students',
-                    color: Colors.blue,
-                    onTap: () => _openPage(const StudentListScreen()),
+                    icon: Icons.access_time_filled_rounded,
+                    title: 'Shifts',
+                    color: const Color(0xff3b82f6),
+                    onTap: () => _openPage(const ShiftScreen()),
                   ),
                   _drawerItem(
-                    icon: Icons.person_add_alt_1_rounded,
-                    title: 'Add Student',
-                    color: const Color(0xff22c55e),
-                    onTap: () => _openPage(const AddStudentScreen()),
+                    icon: Icons.chair_alt_rounded,
+                    title: 'Add Room',
+                    color: const Color(0xff2563eb),
+                    onTap: () => _openPage(const SheetsScreen()),
                   ),
                   _drawerItem(
                     icon: Icons.how_to_reg_rounded,
@@ -1058,6 +1059,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     title: 'Attendance',
                     color: const Color(0xff7c3aed),
                     onTap: () => _openPage(const AttendanceScreen()),
+                  ),
+                  _drawerItem(
+                    icon: Icons.person_add_alt_1_rounded,
+                    title: 'Add Student',
+                    color: const Color(0xff22c55e),
+                    onTap: () => _openPage(const AddStudentScreen()),
+                  ),
+                  _drawerItem(
+                    icon: Icons.groups_rounded,
+                    title: 'Students',
+                    color: Colors.blue,
+                    onTap: () => _openPage(const StudentListScreen()),
                   ),
                   _drawerItem(
                     icon: Icons.currency_rupee_rounded,
@@ -1091,18 +1104,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     onTap: () => _openPage(const DashboardReportsScreen()),
                   ),
                   const Divider(height: 24),
-                  _drawerItem(
-                    icon: Icons.chair_alt_rounded,
-                    title: 'Add Room',
-                    color: const Color(0xff2563eb),
-                    onTap: () => _openPage(const SheetsScreen()),
-                  ),
-                  _drawerItem(
-                    icon: Icons.access_time_filled_rounded,
-                    title: 'Shifts',
-                    color: const Color(0xff3b82f6),
-                    onTap: () => _openPage(const ShiftScreen()),
-                  ),
                   _drawerItem(
                     icon: Icons.phonelink_setup_rounded,
                     title: 'Set Student App',
@@ -1146,23 +1147,82 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ),
             Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
               decoration: const BoxDecoration(
                 border: Border(top: BorderSide(color: Color(0xffe5e7eb))),
               ),
-              child: ListTile(
-                onTap: _logout,
-                leading: const CircleAvatar(
-                  backgroundColor: Color(0xffffe4e6),
-                  child: Icon(Icons.logout_rounded, color: Color(0xffef4444)),
-                ),
-                title: const Text(
-                  'Logout',
-                  style: TextStyle(
-                    color: Color(0xffef4444),
-                    fontWeight: FontWeight.w900,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    onTap: _logout,
+                    leading: const CircleAvatar(
+                      backgroundColor: Color(0xffffe4e6),
+                      child:
+                          Icon(Icons.logout_rounded, color: Color(0xffef4444)),
+                    ),
+                    title: const Text(
+                      'Logout',
+                      style: TextStyle(
+                        color: Color(0xffef4444),
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
                   ),
-                ),
+                  FutureBuilder<PackageInfo>(
+                    future: _packageInfoFuture,
+                    builder: (context, snapshot) {
+                      final info = snapshot.data;
+                      final version = info?.version.trim() ?? '';
+                      if (version.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Container(
+                          key: const ValueKey('drawer-app-version'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xfff5f3ff),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: const Color(0xffe9d5ff),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.verified_outlined,
+                                size: 13.5,
+                                color: Color(0xff6d28d9),
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  'Version $version',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.2,
+                                    color: Color(0xff4c1d95),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ),
             ),
           ],
@@ -1382,8 +1442,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     )) {
       final access = SubscriptionAccessScope.of(context);
       final isReadOnly = access.isReadOnly;
-      final isTimeVerificationPending =
-          isReadOnly &&
+      final isTimeVerificationPending = isReadOnly &&
           (!access.isLoaded ||
               (!access.isTimeVerified &&
                   (access.status == 'trial' || access.status == 'active')));
@@ -1617,10 +1676,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final cardHeight = width < 360
         ? 132.0
         : width < 390
-        ? 138.0
-        : width < 430
-        ? 144.0
-        : 150.0;
+            ? 138.0
+            : width < 430
+                ? 144.0
+                : 150.0;
 
     final items = [
       {
@@ -1777,10 +1836,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final cardHeight = width < 360
         ? 132.0
         : width < 390
-        ? 138.0
-        : width < 430
-        ? 144.0
-        : 150.0;
+            ? 138.0
+            : width < 430
+                ? 144.0
+                : 150.0;
 
     final items = [
       {
@@ -2034,9 +2093,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     final subtitleSize = (screenWidth * 0.032).clamp(11.0, 13.0).toDouble();
 
-    final horizontalPadding = (screenWidth * 0.035)
-        .clamp(12.0, 17.0)
-        .toDouble();
+    final horizontalPadding =
+        (screenWidth * 0.035).clamp(12.0, 17.0).toDouble();
 
     final verticalPadding = (screenWidth * 0.040).clamp(14.0, 18.0).toDouble();
 
@@ -2343,8 +2401,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                           s.studentName.trim().isEmpty
                                               ? 'S'
                                               : s.studentName
-                                                    .trim()[0]
-                                                    .toUpperCase(),
+                                                  .trim()[0]
+                                                  .toUpperCase(),
                                           style: const TextStyle(
                                             color: Color(0xff7c3aed),
                                             fontSize: 20,
@@ -2361,8 +2419,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       s.studentName.trim().isEmpty
                                           ? 'S'
                                           : s.studentName
-                                                .trim()[0]
-                                                .toUpperCase(),
+                                              .trim()[0]
+                                              .toUpperCase(),
                                       style: const TextStyle(
                                         color: Color(0xff7c3aed),
                                         fontSize: 20,
@@ -2474,73 +2532,73 @@ class _DashboardScreenState extends State<DashboardScreen> {
         child: isLoading
             ? const Center(child: CircularProgressIndicator())
             : _dashboardError != null
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.cloud_off_rounded,
-                        size: 44,
-                        color: Color(0xff6d28d9),
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.cloud_off_rounded,
+                            size: 44,
+                            color: Color(0xff6d28d9),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            _dashboardError!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          FilledButton.icon(
+                            onPressed: _initDashboard,
+                            icon: const Icon(Icons.refresh_rounded),
+                            label: const Text('Retry'),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 14),
-                      Text(
-                        _dashboardError!,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                        ),
+                    ),
+                  )
+                : RefreshIndicator(
+                    onRefresh: loadDashboard,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.only(
+                        bottom: MediaQuery.of(context).padding.bottom + 130,
                       ),
-                      const SizedBox(height: 16),
-                      FilledButton.icon(
-                        onPressed: _initDashboard,
-                        icon: const Icon(Icons.refresh_rounded),
-                        label: const Text('Retry'),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _topHeader(),
+                          const GlobalSearchButton(),
+                          SubscriptionExpiryWarningBanner(
+                            access: SubscriptionAccessScope.of(context),
+                            warningDays: UserAppControlScope.of(
+                              context,
+                            ).subscriptionExpiryWarningDays,
+                          ),
+                          _trialCard(),
+                          _sectionTitle('Quick Summary', action: 'View All'),
+                          _summaryGrid(),
+                          const SizedBox(height: 22),
+                          _financeHeader(),
+                          _financeGrid(),
+                          const SizedBox(height: 22),
+                          _sectionTitle('Operations'),
+                          _operations(),
+                          const SizedBox(height: 22),
+                          _sectionTitle('Reports & Insights'),
+                          _reports(),
+                          const SizedBox(height: 22),
+                          _studentListHeader(),
+                          _studentListSmall(),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
-              )
-            : RefreshIndicator(
-                onRefresh: loadDashboard,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: EdgeInsets.only(
-                    bottom: MediaQuery.of(context).padding.bottom + 130,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _topHeader(),
-                      const GlobalSearchButton(),
-                      SubscriptionExpiryWarningBanner(
-                        access: SubscriptionAccessScope.of(context),
-                        warningDays: UserAppControlScope.of(
-                          context,
-                        ).subscriptionExpiryWarningDays,
-                      ),
-                      _trialCard(),
-                      _sectionTitle('Quick Summary', action: 'View All'),
-                      _summaryGrid(),
-                      const SizedBox(height: 22),
-                      _financeHeader(),
-                      _financeGrid(),
-                      const SizedBox(height: 22),
-                      _sectionTitle('Operations'),
-                      _operations(),
-                      const SizedBox(height: 22),
-                      _sectionTitle('Reports & Insights'),
-                      _reports(),
-                      const SizedBox(height: 22),
-                      _studentListHeader(),
-                      _studentListSmall(),
-                    ],
-                  ),
-                ),
-              ),
       ),
     );
   }
