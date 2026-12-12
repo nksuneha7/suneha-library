@@ -41,8 +41,8 @@ class _LoginScreenState extends State<LoginScreen> {
   void initState() {
     super.initState();
     final message = widget.initialMessage?.trim() ?? '';
-    DeviceLoginDiagnostics.instance.record('login_screen', 'mounted',
-        messagePresent: message.isNotEmpty);
+    DeviceLoginDiagnostics.instance
+        .record('login_screen', 'mounted', messagePresent: message.isNotEmpty);
     if (message.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => showMsg(message));
     }
@@ -59,11 +59,12 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void showMsg(
-      String msg, {
-        Color color = const Color(0xffef4444),
-      }) {
-    DeviceLoginDiagnostics.instance.record('login_message',
-        mounted ? 'display_requested' : 'dropped_unmounted', mounted: mounted);
+    String msg, {
+    Color color = const Color(0xffef4444),
+  }) {
+    DeviceLoginDiagnostics.instance.record(
+        'login_message', mounted ? 'display_requested' : 'dropped_unmounted',
+        mounted: mounted);
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -215,31 +216,38 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Widget _topIcon() {
     return Container(
-      height: 92,
-      width: 92,
+      height: 108,
+      width: 108,
+      padding: const EdgeInsets.all(6),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: const LinearGradient(
-          colors: [
-            Color(0xff6d28d9),
-            Color(0xff9333ea),
-            Color(0xffec4899),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+        color: const Color(0x1f6d28d9),
+        border: Border.all(
+          color: const Color(0x457c3aed),
+          width: 1.4,
         ),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x409333ea),
-            blurRadius: 26,
+            color: Color(0x381A0758),
+            blurRadius: 24,
             offset: Offset(0, 12),
           ),
         ],
       ),
-      child: const Icon(
-        Icons.local_library_rounded,
-        color: Colors.white,
-        size: 46,
+      child: ClipOval(
+        child: Container(
+          color: const Color(0xff1A0758),
+          padding: const EdgeInsets.all(10),
+          child: Image.asset(
+            'assets/sunehalibicon.png',
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => const Icon(
+              Icons.local_library_rounded,
+              color: Colors.white,
+              size: 42,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -252,13 +260,13 @@ class _LoginScreenState extends State<LoginScreen> {
         onPressed: loading ? null : login,
         icon: loading
             ? const SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(
-            color: Colors.white,
-            strokeWidth: 2.4,
-          ),
-        )
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  color: Colors.white,
+                  strokeWidth: 2.4,
+                ),
+              )
             : const Icon(Icons.login_rounded),
         label: Text(
           loading ? 'Signing in...' : 'Sign In',
@@ -296,13 +304,13 @@ class _LoginScreenState extends State<LoginScreen> {
           onPressed: loading
               ? null
               : () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const CreateLibraryScreen(),
-              ),
-            );
-          },
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const CreateLibraryScreen(),
+                    ),
+                  );
+                },
           child: const Text(
             'Create Library',
             style: TextStyle(
@@ -368,9 +376,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Column(
                     children: [
                       _topIcon(),
-
                       const SizedBox(height: 22),
-
                       const Text(
                         'Welcome Back',
                         textAlign: TextAlign.center,
@@ -380,9 +386,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           color: Color(0xff111827),
                         ),
                       ),
-
                       const SizedBox(height: 8),
-
                       const Text(
                         'Sign in to manage your library',
                         textAlign: TextAlign.center,
@@ -392,9 +396,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-
                       const SizedBox(height: 28),
-
                       TextFormField(
                         controller: loginIdController,
                         focusNode: loginFocus,
@@ -410,9 +412,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           hint: 'Enter your login ID',
                         ),
                       ),
-
                       const SizedBox(height: 15),
-
                       TextFormField(
                         controller: passwordController,
                         focusNode: passwordFocus,
@@ -443,23 +443,21 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ),
                       ),
-
                       const SizedBox(height: 10),
-
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton(
                           onPressed: loading
                               ? null
                               : () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                const ForgotPasswordScreen(),
-                              ),
-                            );
-                          },
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const ForgotPasswordScreen(),
+                                    ),
+                                  );
+                                },
                           child: const Text(
                             'Forgot Password?',
                             style: TextStyle(
@@ -469,13 +467,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ),
                       ),
-
                       const SizedBox(height: 8),
-
                       _mainButton(),
-
                       const SizedBox(height: 24),
-
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(13),
@@ -506,9 +500,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           ],
                         ),
                       ),
-
                       const SizedBox(height: 18),
-
                       _createAccountRow(),
                     ],
                   ),

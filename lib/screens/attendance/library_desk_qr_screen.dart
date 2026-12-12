@@ -9,17 +9,22 @@ import '../../services/attendance_service.dart';
 import '../../services/friendly_error_message.dart';
 import '../../services/library_branding_service.dart';
 import '../subscription_access_gate.dart';
+import 'desk_qr_poster_pdf.dart';
 
 class LibraryDeskQrScreen extends StatefulWidget {
   const LibraryDeskQrScreen({
     super.key,
     this.initialSettings,
+    this.initialPosterInfo,
     this.loadSettingsFn,
+    this.loadPosterInfoFn,
     this.saveSettingsFn,
   });
 
   final AttendanceSettingsModel? initialSettings;
+  final LibraryPosterInfo? initialPosterInfo;
   final Future<AttendanceSettingsModel> Function()? loadSettingsFn;
+  final Future<LibraryPosterInfo> Function()? loadPosterInfoFn;
   final Future<AttendanceSettingsModel> Function(
     AttendanceSettingsModel settings, {
     bool regenerateSecret,
@@ -36,7 +41,8 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
   final TextEditingController _lngController = TextEditingController();
 
   AttendanceSettingsModel? _settings;
-  String _libraryName = 'Suneha Library';
+  LibraryPosterInfo _posterInfo =
+      const LibraryPosterInfo(libraryName: 'Suneha Library');
   Uint8List? _qrPngBytes;
   bool _isLoading = true;
   bool _isSaving = false;
@@ -48,6 +54,9 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialPosterInfo != null) {
+      _posterInfo = widget.initialPosterInfo!;
+    }
     if (widget.initialSettings != null) {
       _applySettings(widget.initialSettings!);
       _isLoading = false;
@@ -86,22 +95,35 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
       final settingsFuture = widget.loadSettingsFn != null
           ? widget.loadSettingsFn!()
           : AttendanceService.instance.loadOrCreateSettings();
-      final nameFuture =
-          AttendanceService.instance.currentOwnerUidOrNull != null
-              ? LibraryBrandingService()
-                  .loadCurrentLibraryName()
-                  .catchError((_) => 'Suneha Library')
-              : Future<String>.value('Suneha Library');
+      final infoFuture = widget.loadPosterInfoFn != null
+          ? widget.loadPosterInfoFn!()
+          : AttendanceService.instance.currentOwnerUidOrNull != null
+              ? LibraryBrandingService().loadPosterInfo().catchError(
+                    (_) =>
+                        const LibraryPosterInfo(libraryName: 'Suneha Library'),
+                  )
+              : Future<LibraryPosterInfo>.value(
+                  const LibraryPosterInfo(libraryName: 'Suneha Library'),
+                );
 
       final results = await Future.wait<dynamic>(<Future<dynamic>>[
         settingsFuture,
-        nameFuture,
+        infoFuture,
       ]);
       if (!mounted) return;
       final loaded = results[0] as AttendanceSettingsModel;
-      final name = (results[1] as String).trim();
+      final posterInfo = results[1] as LibraryPosterInfo;
       setState(() {
-        _libraryName = name.isEmpty ? 'Suneha Library' : name;
+        _posterInfo = posterInfo.libraryName.trim().isEmpty
+            ? LibraryPosterInfo(
+                libraryName: 'Suneha Library',
+                libraryCode: posterInfo.libraryCode,
+                address: posterInfo.address,
+                phone: posterInfo.phone,
+                timings: posterInfo.timings,
+                logoBytes: posterInfo.logoBytes,
+              )
+            : posterInfo;
         _applySettings(loaded);
         _isLoading = false;
       });
@@ -121,94 +143,49 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
   Future<Uint8List> _buildPosterPdfBytes(
     AttendanceSettingsModel settings,
   ) async {
-    final doc = pw.Document();
-    final payload = settings.buildDeskQrPayload();
+    final brandCrest = await LibraryBrandingService.loadBrandCrestBytes();
+    return DeskQrPosterPdfBuilder.buildBytes(
+      settings: settings,
+      info: _posterInfo,
+      brandLogoBytes: brandCrest,
+    );
+  }
 
-    doc.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(32),
-        build: (_) {
-          return pw.Container(
-            padding: const pw.EdgeInsets.all(28),
-            decoration: pw.BoxDecoration(
-              borderRadius: pw.BorderRadius.circular(18),
-              border: pw.Border.all(
-                color: const PdfColor.fromInt(0xff7c3aed),
-                width: 2.5,
+  void _openPosterPreview() {
+    final settings = _settings;
+    if (settings == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: _pageBg,
+          appBar: AppBar(
+            title: const Text(
+              'A4 QR Poster Preview',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontWeight: FontWeight.w900),
+            ),
+            foregroundColor: Colors.white,
+            elevation: 0,
+            flexibleSpace: Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [_royalIndigo, _vividViolet, _royalBlue],
+                ),
               ),
             ),
-            child: pw.Column(
-              mainAxisAlignment: pw.MainAxisAlignment.center,
-              children: [
-                pw.Text(
-                  _libraryName.toUpperCase(),
-                  textAlign: pw.TextAlign.center,
-                  style: pw.TextStyle(
-                    fontSize: 24,
-                    fontWeight: pw.FontWeight.bold,
-                    color: const PdfColor.fromInt(0xff4c1d95),
-                  ),
-                ),
-                pw.SizedBox(height: 8),
-                pw.Text(
-                  'SCAN FOR LIBRARY ATTENDANCE (CHECK-IN / CHECK-OUT)',
-                  textAlign: pw.TextAlign.center,
-                  style: const pw.TextStyle(
-                    fontSize: 12,
-                    color: PdfColor.fromInt(0xff475569),
-                  ),
-                ),
-                pw.SizedBox(height: 24),
-                pw.Container(
-                  padding: const pw.EdgeInsets.all(18),
-                  decoration: pw.BoxDecoration(
-                    borderRadius: pw.BorderRadius.circular(16),
-                    border: pw.Border.all(
-                      color: const PdfColor.fromInt(0xffe2e8f0),
-                      width: 1.5,
-                    ),
-                  ),
-                  child: pw.BarcodeWidget(
-                    barcode: pw.Barcode.qrCode(),
-                    data: payload,
-                    width: 220,
-                    height: 220,
-                  ),
-                ),
-                pw.SizedBox(height: 20),
-                pw.Text(
-                  '1st Scan = Entry Check-In  |  2nd Scan = Exit Check-Out',
-                  style: pw.TextStyle(
-                    fontSize: 12,
-                    fontWeight: pw.FontWeight.bold,
-                    color: const PdfColor.fromInt(0xff0f172a),
-                  ),
-                ),
-                pw.SizedBox(height: 6),
-                pw.Text(
-                  'Desk QR Version v${settings.qrVersion} | Mode: ${settings.qrMode.label}',
-                  style: const pw.TextStyle(
-                    fontSize: 10,
-                    color: PdfColor.fromInt(0xff64748b),
-                  ),
-                ),
-                pw.SizedBox(height: 20),
-                pw.Text(
-                  LibraryBrandingService.poweredByFooter,
-                  style: const pw.TextStyle(
-                    fontSize: 9,
-                    color: PdfColor.fromInt(0xff94a3b8),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
+          ),
+          body: PdfPreview(
+            build: (_) => _buildPosterPdfBytes(settings),
+            initialPageFormat: PdfPageFormat.a4,
+            canChangePageFormat: false,
+            canChangeOrientation: false,
+            canDebug: false,
+            pdfFileName: 'library_attendance_qr_v${settings.qrVersion}.pdf',
+          ),
+        ),
       ),
     );
-
-    return doc.save();
   }
 
   Future<void> _renderQrPreview() async {
@@ -340,6 +317,16 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
     }
   }
 
+  static const Color _royalIndigo = Color(0xff4c1d95);
+  static const Color _primaryViolet = Color(0xff6d28d9);
+  static const Color _vividViolet = Color(0xff7c3aed);
+  static const Color _royalBlue = Color(0xff2563eb);
+  static const Color _pageBg = Color(0xfff8f5ff);
+  static const Color _softSurface = Color(0xfff5f3ff);
+  static const Color _softBorder = Color(0xffddd6fe);
+  static const Color _inkPrimary = Color(0xff0f172a);
+  static const Color _inkSecondary = Color(0xff475569);
+
   Future<void> _printOrShare({required bool share}) async {
     final settings = _settings;
     if (settings == null) return;
@@ -375,10 +362,11 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
         false;
 
     return Scaffold(
-      backgroundColor: const Color(0xfff4f7fb),
+      backgroundColor: _pageBg,
       appBar: AppBar(
         title: const Text(
           'Library Desk QR & Settings',
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(fontWeight: FontWeight.w900),
         ),
         foregroundColor: Colors.white,
@@ -386,10 +374,18 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
         flexibleSpace: Container(
           decoration: const BoxDecoration(
             gradient: LinearGradient(
-              colors: [Color(0xff4c1d95), Color(0xff7c3aed)],
+              colors: [_royalIndigo, _vividViolet, _royalBlue],
             ),
           ),
         ),
+        actions: [
+          if (!_isLoading && widget.initialSettings == null)
+            IconButton(
+              tooltip: 'Refresh',
+              onPressed: _loadData,
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
@@ -397,191 +393,640 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _error!,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 12),
-                        ElevatedButton(
-                          onPressed: _loadData,
-                          child: const Text('Retry'),
-                        ),
-                      ],
+                    child: Container(
+                      padding: const EdgeInsets.all(22),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(22),
+                        border: Border.all(color: _softBorder),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.cloud_off_rounded,
+                            size: 40,
+                            color: _primaryViolet,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            _error!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: _inkPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          FilledButton.icon(
+                            onPressed: _loadData,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: _primaryViolet,
+                              foregroundColor: Colors.white,
+                            ),
+                            icon: const Icon(Icons.refresh_rounded),
+                            label: const Text('Retry'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 )
               : ListView(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
                   children: [
                     if (isReadOnly)
                       Container(
                         margin: const EdgeInsets.only(bottom: 14),
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xfffffbeb),
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(16),
                           border: Border.all(color: const Color(0xfffde68a)),
                         ),
-                        child: const Text(
-                          'Subscription expired — Viewing Desk QR in read-only mode.',
-                          style: TextStyle(
-                            color: Color(0xff92400e),
-                            fontWeight: FontWeight.w800,
-                            fontSize: 12.5,
-                          ),
+                        child: const Row(
+                          children: [
+                            Icon(
+                              Icons.lock_outline_rounded,
+                              size: 18,
+                              color: Color(0xff92400e),
+                            ),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Subscription expired — Viewing Desk QR in read-only mode.',
+                                style: TextStyle(
+                                  color: Color(0xff92400e),
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     _buildQrCard(isReadOnly: isReadOnly),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
                     _buildSettingsCard(isReadOnly: isReadOnly),
                   ],
                 ),
     );
   }
 
-  Widget _buildQrCard({required bool isReadOnly}) {
-    final settings = _settings!;
+  Widget _buildPosterAvatar() {
+    final logoBytes = _posterInfo.logoBytes;
     return Container(
-      padding: const EdgeInsets.all(18),
+      width: 48,
+      height: 48,
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xffe2e8f0)),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: const Color(0xffc4b5fd), width: 1.4),
       ),
+      alignment: Alignment.center,
+      clipBehavior: Clip.antiAlias,
+      child: logoBytes != null && logoBytes.isNotEmpty
+          ? Image.memory(
+              logoBytes,
+              width: 46,
+              height: 46,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => _buildInitialsText(),
+            )
+          : _buildInitialsText(),
+    );
+  }
+
+  Widget _buildInitialsText() {
+    return Text(
+      _posterInfo.initials,
+      style: const TextStyle(
+        color: _royalIndigo,
+        fontWeight: FontWeight.w900,
+        fontSize: 16,
+      ),
+    );
+  }
+
+  Widget _buildQrCard({required bool isReadOnly}) {
+    final settings = _settings!;
+    final hasContactInfo = _posterInfo.address.isNotEmpty ||
+        _posterInfo.phone.isNotEmpty ||
+        _posterInfo.timings.isNotEmpty;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: _softBorder, width: 1.2),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x146d28d9),
+            blurRadius: 20,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _libraryName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w900,
-                    color: Color(0xff0f172a),
-                  ),
-                ),
-              ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xfff3e8ff),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  'QR v${settings.qrVersion}',
-                  style: const TextStyle(
-                    color: Color(0xff7c3aed),
-                    fontWeight: FontWeight.w900,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Print and place this QR on the library desk. Students scan from Student App: 1st Scan = Check-In, 2nd Scan = Check-Out.',
-            style: TextStyle(
-              color: Color(0xff64748b),
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 16),
           Container(
-            width: 210,
-            height: 210,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xffcbd5e1), width: 1.4),
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(16, 15, 16, 15),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [_royalIndigo, _primaryViolet, _royalBlue],
+              ),
             ),
-            child: _qrPngBytes != null
-                ? Image.memory(_qrPngBytes!, fit: BoxFit.contain)
-                : Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                _buildPosterAvatar(),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(
-                        Icons.qr_code_2_rounded,
-                        size: 72,
-                        color: Color(0xff7c3aed),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: const Text(
+                              'OFFICIAL DESK QR',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.4,
+                              ),
+                            ),
+                          ),
+                          if (_posterInfo.libraryCode.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: _royalBlue,
+                                borderRadius: BorderRadius.circular(7),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Text(
+                                'ID: ${_posterInfo.libraryCode}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Text(
-                        'QR v${settings.qrVersion} Ready',
+                        _posterInfo.libraryName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xff334155),
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                          height: 1.15,
                         ),
                       ),
                     ],
                   ),
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            alignment: WrapAlignment.center,
-            children: [
-              ElevatedButton.icon(
-                onPressed: () => _printOrShare(share: false),
-                icon: const Icon(Icons.print_rounded, size: 18),
-                label: const Text('Print Poster'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xff7c3aed),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    'QR v${settings.qrVersion}',
+                    style: const TextStyle(
+                      color: _primaryViolet,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11.5,
+                    ),
                   ),
                 ),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _printOrShare(share: true),
-                icon: const Icon(Icons.share_rounded, size: 18),
-                label: const Text('Share PDF'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xff7c3aed),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-              TextButton.icon(
-                onPressed: () async {
-                  await Clipboard.setData(
-                    ClipboardData(text: settings.buildDeskQrPayload()),
-                  );
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('QR payload copied')),
-                  );
-                },
-                icon: const Icon(Icons.copy_rounded, size: 17),
-                label: const Text('Copy Link'),
-              ),
-            ],
-          ),
-          if (!isReadOnly) ...[
-            const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: _isSaving ? null : _confirmRegenerate,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Regenerate New QR Secret'),
-              style: TextButton.styleFrom(
-                foregroundColor: const Color(0xffdc2626),
-              ),
+              ],
             ),
-          ],
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              children: [
+                if (hasContactInfo) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _softSurface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: _softBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_posterInfo.address.isNotEmpty)
+                          _infoLine(
+                            Icons.location_on_outlined,
+                            _posterInfo.address,
+                          ),
+                        if (_posterInfo.phone.isNotEmpty) ...[
+                          if (_posterInfo.address.isNotEmpty)
+                            const SizedBox(height: 5),
+                          _infoLine(
+                            Icons.phone_outlined,
+                            'Helpline: ${_posterInfo.phone}',
+                          ),
+                        ],
+                        if (_posterInfo.timings.isNotEmpty) ...[
+                          if (_posterInfo.address.isNotEmpty ||
+                              _posterInfo.phone.isNotEmpty)
+                            const SizedBox(height: 5),
+                          _infoLine(
+                            Icons.schedule_outlined,
+                            'Hours: ${_posterInfo.timings}',
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+                  decoration: BoxDecoration(
+                    color: _pageBg,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: _softBorder),
+                  ),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: _softBorder),
+                        ),
+                        child: const Text(
+                          'SCAN USING SUNEHA STUDENT APP',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: _primaryViolet,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        width: 204,
+                        height: 204,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: _vividViolet,
+                            width: 1.8,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x146d28d9),
+                              blurRadius: 14,
+                              offset: Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: _qrPngBytes != null
+                            ? Image.memory(_qrPngBytes!, fit: BoxFit.contain)
+                            : Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.qr_code_2_rounded,
+                                    size: 72,
+                                    color: _primaryViolet,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'QR v${settings.qrVersion} Ready',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      color: _inkPrimary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          _scanPill(
+                            label: '1st Scan: Entry',
+                            bg: const Color(0xffdcfce7),
+                            border: const Color(0xff86efac),
+                            fg: const Color(0xff166534),
+                          ),
+                          _scanPill(
+                            label: '2nd Scan: Exit',
+                            bg: const Color(0xffdbeafe),
+                            border: const Color(0xff93c5fd),
+                            fg: const Color(0xff1d4ed8),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: _softSurface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: _softBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Included in A4 PDF Poster',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                          color: _royalIndigo,
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          _miniTag('1. Open App'),
+                          _miniTag('2. Tap Scan QR'),
+                          _miniTag('3. Scan Library QR'),
+                          _miniTag('4. Confirm'),
+                          _miniTag(settings.qrMode.label),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    onPressed: () => _printOrShare(share: true),
+                    icon: const Icon(Icons.download_rounded, size: 20),
+                    label: const Text(
+                      'Download / Share PDF',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _primaryViolet,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                LayoutBuilder(
+                  builder: (_, constraints) {
+                    final previewBtn = OutlinedButton.icon(
+                      onPressed: _openPosterPreview,
+                      icon: const Icon(Icons.visibility_rounded, size: 18),
+                      label: const Text(
+                        'Preview PDF',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _royalBlue,
+                        side: const BorderSide(color: _softBorder, width: 1.3),
+                        backgroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    );
+                    final printBtn = OutlinedButton.icon(
+                      onPressed: () => _printOrShare(share: false),
+                      icon: const Icon(Icons.print_rounded, size: 18),
+                      label: const Text(
+                        'Print Poster',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _primaryViolet,
+                        side: const BorderSide(color: _softBorder, width: 1.3),
+                        backgroundColor: _pageBg,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    );
+                    if (constraints.maxWidth < 260) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          previewBtn,
+                          const SizedBox(height: 8),
+                          printBtn,
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: previewBtn),
+                        const SizedBox(width: 10),
+                        Expanded(child: printBtn),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        await Clipboard.setData(
+                          ClipboardData(text: settings.buildDeskQrPayload()),
+                        );
+                        if (!mounted) return;
+                        messenger.showSnackBar(
+                          const SnackBar(content: Text('QR payload copied')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 17),
+                      label: const Text('Copy Link'),
+                    ),
+                    if (!isReadOnly)
+                      TextButton.icon(
+                        onPressed: _isSaving ? null : _confirmRegenerate,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Regenerate New QR Secret'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xffdc2626),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _infoLine(IconData icon, String text) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1.5),
+          child: Icon(icon, size: 15, color: _primaryViolet),
+        ),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(
+              color: _inkSecondary,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _scanPill({
+    required String label,
+    required Color bg,
+    required Color border,
+    required Color fg,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: border),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w800,
+          color: fg,
+        ),
+      ),
+    );
+  }
+
+  Widget _miniTag(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: _softBorder),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: _royalIndigo,
+        ),
+      ),
+    );
+  }
+
+  InputDecoration _themedFieldDecoration({
+    required String labelText,
+    String? helperText,
+  }) {
+    return InputDecoration(
+      labelText: labelText,
+      helperText: helperText,
+      filled: true,
+      fillColor: _pageBg,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: _softBorder),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: _softBorder),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: _primaryViolet, width: 1.6),
       ),
     );
   }
@@ -591,35 +1036,76 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xffe2e8f0)),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: _softBorder, width: 1.2),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x106d28d9),
+            blurRadius: 16,
+            offset: Offset(0, 6),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Student App & Check-In Rules',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w900,
-              color: Color(0xff0f172a),
-            ),
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: _softSurface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _softBorder),
+                ),
+                child: const Icon(
+                  Icons.tune_rounded,
+                  size: 19,
+                  color: _primaryViolet,
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Student App & Check-In Rules',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        color: _inkPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Configure scan verification, GPS radius & device lock',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: _inkSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           DropdownButtonFormField<AttendanceQrMode>(
             key: ValueKey<AttendanceQrMode>(_selectedMode),
             initialValue: _selectedMode,
-            decoration: InputDecoration(
-              labelText: 'QR Security Mode',
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
+            isExpanded: true,
+            decoration: _themedFieldDecoration(labelText: 'QR Security Mode'),
             items: AttendanceQrMode.values
                 .map(
                   (m) => DropdownMenuItem(
                     value: m,
-                    child: Text(m.label),
+                    child: Text(
+                      m.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 )
                 .toList(growable: false),
@@ -634,13 +1120,10 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
             controller: _gapController,
             enabled: !isReadOnly,
             keyboardType: TextInputType.number,
-            decoration: InputDecoration(
+            decoration: _themedFieldDecoration(
               labelText: 'Min Check-Out Gap (minutes)',
               helperText:
                   'Prevents accidental check-out if student scans twice quickly',
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
             ),
           ),
           if (_selectedMode == AttendanceQrMode.printedGps) ...[
@@ -649,11 +1132,8 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
               controller: _radiusController,
               enabled: !isReadOnly,
               keyboardType: TextInputType.number,
-              decoration: InputDecoration(
+              decoration: _themedFieldDecoration(
                 labelText: 'Allowed GPS Radius (meters)',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -665,11 +1145,8 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
                     enabled: !isReadOnly,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
+                    decoration: _themedFieldDecoration(
                       labelText: 'Library Latitude',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
                     ),
                   ),
                 ),
@@ -680,50 +1157,65 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
                     enabled: !isReadOnly,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
+                    decoration: _themedFieldDecoration(
                       labelText: 'Library Longitude',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
                     ),
                   ),
                 ),
               ],
             ),
           ],
-          const SizedBox(height: 10),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            value: _allowMultipleSessions,
-            onChanged: isReadOnly
-                ? null
-                : (v) => setState(() => _allowMultipleSessions = v),
-            title: const Text(
-              'Allow Multiple In/Out Breaks Per Day',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+          const SizedBox(height: 12),
+          Container(
+            decoration: BoxDecoration(
+              color: _pageBg,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: _softBorder),
             ),
-            subtitle: const Text(
-              'Lets students scan out for breaks and check back in later',
-              style: TextStyle(fontSize: 12),
+            child: Column(
+              children: [
+                SwitchListTile.adaptive(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  value: _allowMultipleSessions,
+                  onChanged: isReadOnly
+                      ? null
+                      : (v) => setState(() => _allowMultipleSessions = v),
+                  title: const Text(
+                    'Allow Multiple In/Out Breaks Per Day',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Lets students scan out for breaks and check back in later',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+                const Divider(height: 1, color: _softBorder),
+                SwitchListTile.adaptive(
+                  key: const ValueKey('toggle-single-device-lock'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  value: _requireSingleDeviceLock,
+                  onChanged: isReadOnly
+                      ? null
+                      : (v) => setState(() => _requireSingleDeviceLock = v),
+                  title: const Text(
+                    'Single-Phone Device Lock (Anti-Proxy)',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Restricts Desk QR attendance to each student\'s primary phone. Reset anytime from Student Profile.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
             ),
           ),
-          SwitchListTile.adaptive(
-            key: const ValueKey('toggle-single-device-lock'),
-            contentPadding: EdgeInsets.zero,
-            value: _requireSingleDeviceLock,
-            onChanged: isReadOnly
-                ? null
-                : (v) => setState(() => _requireSingleDeviceLock = v),
-            title: const Text(
-              'Single-Phone Device Lock (Anti-Proxy)',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
-            ),
-            subtitle: const Text(
-              'Restricts Desk QR attendance to each student\'s primary phone. Reset anytime from Student Profile.',
-              style: TextStyle(fontSize: 12),
-            ),
-          ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
             height: 48,
@@ -732,8 +1224,9 @@ class _LibraryDeskQrScreenState extends State<LibraryDeskQrScreen> {
                   ? null
                   : () => _saveSettings(regenerateSecret: false),
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xff7c3aed),
+                backgroundColor: _primaryViolet,
                 foregroundColor: Colors.white,
+                elevation: 0,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
                 ),

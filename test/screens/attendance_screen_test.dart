@@ -1,9 +1,14 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my123/models/attendance_models.dart';
 import 'package:my123/models/student_model.dart';
 import 'package:my123/screens/attendance/attendance_screen.dart';
+import 'package:my123/screens/attendance/desk_qr_poster_pdf.dart';
 import 'package:my123/screens/attendance/library_desk_qr_screen.dart';
+import 'package:my123/services/library_branding_service.dart';
 
 StudentModel _student({
   required String id,
@@ -292,16 +297,130 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('QR v1'), findsOneWidget);
-    expect(find.text('Single-Phone Device Lock (Anti-Proxy)'), findsOneWidget);
     await tester.drag(find.byType(ListView), const Offset(0, -500));
     await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    await tester.pumpAndSettle();
+    expect(find.text('Single-Phone Device Lock (Anti-Proxy)'), findsOneWidget);
     await tester.ensureVisible(find.text('Save Settings'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save Settings'));
     await tester.pumpAndSettle();
 
     expect(savedModel, isNotNull);
     expect(savedModel!.requireSingleDeviceLock, isTrue);
     expect(regenerated, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('DeskQrPosterPdfBuilder builds valid PDF with info and logo fallback',
+      () async {
+    const gpsSettings = AttendanceSettingsModel(
+      ownerUid: 'owner_1',
+      libraryId: 'default_library',
+      qrSecret: 'PosterSecret9876',
+      qrVersion: 2,
+      qrMode: AttendanceQrMode.printedGps,
+      allowedRadiusMeters: 120,
+      minCheckoutGapMinutes: 15,
+      allowMultipleSessionsPerDay: true,
+      requireSingleDeviceLock: true,
+    );
+    final infoWithInvalidLogo = LibraryPosterInfo(
+      libraryName:
+          'NK Central Digital Library — Main Campus & Competitive Hall Branch',
+      libraryCode: 'NKSUNEHA',
+      address:
+          '2nd Floor, Station Road • Near Central Bus Stand, Main Market Circle, Sector 4, Dist. Sikar, Rajasthan 332001',
+      phone: '+91 9876543210',
+      timings: '6:00 AM – 10:00 PM',
+      logoBytes: Uint8List.fromList(<int>[1, 2, 3, 4]),
+    );
+
+    final gpsPdf = await DeskQrPosterPdfBuilder.buildBytes(
+      settings: gpsSettings,
+      info: infoWithInvalidLogo,
+    );
+    expect(gpsPdf.length, greaterThan(500));
+    expect(ascii.decode(gpsPdf.sublist(0, 5)), '%PDF-');
+    expect(latin1.decode(gpsPdf, allowInvalid: true), contains('/Count 1'));
+
+    const simpleSettings = AttendanceSettingsModel(
+      ownerUid: 'owner_1',
+      libraryId: 'default_library',
+      qrSecret: 'SimpleSecret5432',
+      qrVersion: 1,
+      qrMode: AttendanceQrMode.printedSimple,
+      minCheckoutGapMinutes: 0,
+      allowMultipleSessionsPerDay: false,
+      requireSingleDeviceLock: false,
+    );
+    const minimalInfo = LibraryPosterInfo(
+      libraryName: 'Suneha Study Hub',
+    );
+
+    final simplePdf = await DeskQrPosterPdfBuilder.buildBytes(
+      settings: simpleSettings,
+      info: minimalInfo,
+    );
+    expect(simplePdf.length, greaterThan(500));
+    expect(ascii.decode(simplePdf.sublist(0, 5)), '%PDF-');
+    expect(latin1.decode(simplePdf, allowInvalid: true), contains('/Count 1'));
+  });
+
+  testWidgets(
+      'LibraryDeskQrScreen renders app-themed poster card on 360dp and 320dp',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    const settings = AttendanceSettingsModel(
+      ownerUid: 'owner_1',
+      libraryId: 'default_library',
+      qrSecret: 'SecretCode1234',
+      qrVersion: 3,
+      qrMode: AttendanceQrMode.printedGps,
+      allowedRadiusMeters: 100,
+    );
+    const posterInfo = LibraryPosterInfo(
+      libraryName: 'NK Library Main',
+      libraryCode: 'NKSUNEHA',
+      address: 'Main Market Road, Sector 4',
+      phone: '9876543210',
+      timings: '6:00 AM - 10:00 PM',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryDeskQrScreen(
+          initialSettings: settings,
+          initialPosterInfo: posterInfo,
+          loadSettingsFn: () async => settings,
+          loadPosterInfoFn: () async => posterInfo,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('OFFICIAL DESK QR'), findsOneWidget);
+    expect(find.text('NK Library Main'), findsOneWidget);
+    expect(find.text('ID: NKSUNEHA'), findsOneWidget);
+    expect(find.textContaining('Main Market Road, Sector 4'), findsOneWidget);
+    expect(find.textContaining('9876543210'), findsOneWidget);
+    expect(find.textContaining('6:00 AM - 10:00 PM'), findsOneWidget);
+    expect(find.text('1st Scan: Entry'), findsOneWidget);
+    expect(find.text('2nd Scan: Exit'), findsOneWidget);
+    expect(find.text('Download / Share PDF'), findsOneWidget);
+    expect(find.text('Preview PDF'), findsOneWidget);
+    expect(find.text('Print Poster'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    tester.view.physicalSize = const Size(320, 800);
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 }

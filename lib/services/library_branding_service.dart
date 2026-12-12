@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 
 class ReceiptBrandingData {
   const ReceiptBrandingData({
@@ -15,6 +14,36 @@ class ReceiptBrandingData {
 
   final String libraryName;
   final Uint8List? logoBytes;
+}
+
+/// Complete library metadata rendered on printable Desk QR attendance posters.
+class LibraryPosterInfo {
+  const LibraryPosterInfo({
+    required this.libraryName,
+    this.libraryCode = '',
+    this.address = '',
+    this.phone = '',
+    this.timings = '',
+    this.logoBytes,
+  });
+
+  final String libraryName;
+  final String libraryCode;
+  final String address;
+  final String phone;
+  final String timings;
+  final Uint8List? logoBytes;
+
+  String get initials {
+    final parts = libraryName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .take(2)
+        .toList(growable: false);
+    if (parts.isEmpty) return 'SL';
+    return parts.map((p) => p[0].toUpperCase()).join();
+  }
 }
 
 class LibraryBrandingService {
@@ -160,6 +189,200 @@ class LibraryBrandingService {
       historicalLibraryName: '',
       currentLibraryName: '',
       fallbackLibraryName: fallbackLibraryName,
+    );
+  }
+
+  /// Safely loads the bundled Suneha Library open-book crest for poster fallback.
+  static Future<Uint8List?> loadBrandCrestBytes() async {
+    try {
+      final data = await rootBundle.load('assets/sunehalibicon.png');
+      return data.buffer.asUint8List();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Loads complete library identity & contact details for Desk QR posters.
+  Future<LibraryPosterInfo> loadPosterInfo({
+    String fallbackLibraryName = 'Suneha Library',
+  }) async {
+    final uid = _auth.currentUser?.uid ?? '';
+    if (uid.isEmpty) {
+      return LibraryPosterInfo(libraryName: fallbackLibraryName);
+    }
+
+    String firstNonEmpty(Iterable<dynamic> candidates) {
+      for (final item in candidates) {
+        final text = (item ?? '').toString().trim();
+        if (text.isNotEmpty && text != '-') return text;
+      }
+      return '';
+    }
+
+    String joinUniqueParts(Iterable<String> parts) {
+      final cleaned = <String>[];
+      final seen = <String>{};
+      for (final raw in parts) {
+        final t = raw.trim();
+        if (t.isEmpty) continue;
+        if (seen.add(t.toLowerCase())) cleaned.add(t);
+      }
+      return cleaned.join(', ');
+    }
+
+    Map<String, dynamic> readAddressMap(Map<String, dynamic> src) {
+      final raw = src['address'];
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+      return const <String, dynamic>{};
+    }
+
+    Future<Map<String, dynamic>> safeRead(
+      DocumentReference<Map<String, dynamic>> ref,
+    ) async {
+      try {
+        final snap = await ref
+            .get(const GetOptions(source: Source.serverAndCache))
+            .timeout(_quickLookupTimeout);
+        if (_auth.currentUser?.uid != uid) return const <String, dynamic>{};
+        return snap.data() ?? const <String, dynamic>{};
+      } catch (_) {
+        return const <String, dynamic>{};
+      }
+    }
+
+    final docs = await Future.wait<Map<String, dynamic>>([
+      safeRead(_firestore.doc(libraryDocumentPath(uid))),
+      safeRead(_firestore.doc(profileDocumentPath(uid))),
+      safeRead(_firestore.doc('users/$uid')),
+      safeRead(_firestore
+          .doc('${libraryDocumentPath(uid)}/student_app_config/listing')),
+    ]);
+
+    final libData = docs[0];
+    final profData = docs[1];
+    final userData = docs[2];
+    final cfgData = docs[3];
+
+    final libraryName = firstNonEmpty([
+      libData['libraryName'],
+      profData['libraryName'],
+      cfgData['name'],
+      userData['libraryName'],
+      fallbackLibraryName,
+    ]);
+
+    final libraryCode = firstNonEmpty([
+      libData['libraryCode'],
+      profData['libraryCode'],
+      cfgData['libraryCode'],
+      userData['libraryCode'],
+      profData['username'],
+      libData['username'],
+      userData['username'],
+      userData['userId'],
+    ]);
+
+    final libAddr = readAddressMap(libData);
+    final profAddr = readAddressMap(profData);
+    final userAddr = readAddressMap(userData);
+
+    final street = firstNonEmpty([
+      cfgData['address'],
+      libAddr['street'],
+      profAddr['street'],
+      libAddr['line1'],
+      profAddr['line1'],
+      libData['address'] is String ? libData['address'] : '',
+      profData['address'] is String ? profData['address'] : '',
+      userData['address'] is String ? userData['address'] : '',
+    ]);
+    final town = firstNonEmpty([
+      cfgData['city'],
+      libAddr['town'],
+      profAddr['town'],
+      userAddr['town'],
+      libAddr['village'],
+      profAddr['village'],
+      userAddr['village'],
+      libData['town'],
+      profData['town'],
+      libData['village'],
+      profData['village'],
+      userData['village'],
+    ]);
+    final district = firstNonEmpty([
+      libAddr['district'],
+      profAddr['district'],
+      userAddr['district'],
+      libData['district'],
+      profData['district'],
+      userData['district'],
+    ]);
+    final state = firstNonEmpty([
+      cfgData['state'],
+      libAddr['state'],
+      profAddr['state'],
+      userAddr['state'],
+      libData['state'],
+      profData['state'],
+      userData['state'],
+    ]);
+    final pincode = firstNonEmpty([
+      cfgData['pincode'],
+      libAddr['pincode'],
+      profAddr['pincode'],
+      libData['pincode'],
+      profData['pincode'],
+    ]);
+    final fullAddress = joinUniqueParts([
+      street,
+      town,
+      district,
+      state,
+      if (pincode.isNotEmpty) pincode,
+    ]);
+
+    final phone = firstNonEmpty([
+      cfgData['contactPhone'],
+      cfgData['phone'],
+      profData['phone'],
+      libData['phone'],
+      userData['phone'],
+      profData['mobile'],
+      libData['mobile'],
+      userData['mobile'],
+    ]);
+
+    final timings = firstNonEmpty([
+      cfgData['timings'],
+      libData['timings'],
+      profData['timings'],
+    ]);
+
+    final logoUrl = firstNonEmpty([
+      libData['logoUrl'],
+      profData['logoUrl'],
+    ]);
+    Uint8List? logoBytes;
+    if (logoUrl.isNotEmpty) {
+      try {
+        logoBytes = await _storage
+            .refFromURL(logoUrl)
+            .getData(maxLogoBytes)
+            .timeout(_timeout);
+        _ensureCurrentOwner(uid);
+      } catch (error) {
+        debugPrint('Library logo could not be loaded for QR poster: $error');
+      }
+    }
+
+    return LibraryPosterInfo(
+      libraryName: libraryName.isEmpty ? fallbackLibraryName : libraryName,
+      libraryCode: libraryCode,
+      address: fullAddress,
+      phone: phone,
+      timings: timings,
+      logoBytes: logoBytes,
     );
   }
 

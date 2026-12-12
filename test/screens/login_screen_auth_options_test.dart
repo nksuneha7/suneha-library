@@ -50,6 +50,25 @@ void main() {
     expect(find.byIcon(Icons.g_mobiledata_rounded), findsNothing);
   });
 
+  testWidgets('login displays the same Suneha logo asset as splash screen',
+      (tester) async {
+    await openLogin(tester);
+
+    final imageFinder = find.descendant(
+      of: find.byType(ClipOval),
+      matching: find.byType(Image),
+    );
+    expect(imageFinder, findsOneWidget);
+    final imageWidget = tester.widget<Image>(imageFinder);
+    expect(imageWidget.image, isA<AssetImage>());
+    expect(
+      (imageWidget.image as AssetImage).assetName,
+      'assets/sunehalibicon.png',
+    );
+    expect(find.byIcon(Icons.local_library_rounded), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final loginId in ['owner@example.test', '9999999999']) {
     testWidgets('$loginId retains password validation before authentication',
         (tester) async {
